@@ -1,0 +1,43 @@
+# Локальные инструкции и настройки инструментов
+.agent-private
+until-thaw-dev
+AGENTS.md
+AGENTS.local.md
+CLAUDE.md
+CLAUDE.local.md
+GEMINI.md
+.agents
+.claude
+.codex
+.cursor
+.cursorrules
+.gemini
+.windsurf
+.windsurfrules
+**/.github/copilot-instructions.md
+**/.github/instructions
+**/.github/agents
+**/.github/prompts
+
+# Локальные конфигурации и переменные окружения
+/.cargo/config.toml
+/.cargo/msvc/
+/.vscode/
+/.idea/
+*.local.toml
+/settings.json
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+
+# Сборка, логи и временные файлы
+/target/
+*.log
+*.tmp
+*.swp
+*.blend[0-9]*
+__pycache__/
+.DS_Store
+Thumbs.db
