@@ -1,0 +1,94 @@
+"""Обновляет игровой файл сцены после сохранения исходника Blender."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import bpy
+from bpy.app.handlers import persistent
+
+
+bl_info = {
+    "name": "Until Thaw — экспорт сцен",
+    "author": "Until Thaw",
+    "version": (1, 2, 0),
+    "blender": (4, 2, 0),
+    "category": "Import-Export",
+}
+
+
+SCENES = {
+    "menu.blend": ("MenuCamera", "FireOrigin"),
+    "ship.blend": ("ShipCamera", "ShipRoot"),
+}
+
+
+def export_scene(blend_path):
+    source = Path(blend_path).resolve()
+    is_location = source.parts[-4:-1] == ("art", "blender", "locations") and source.suffix == ".blend"
+    if is_location:
+        root = source.parents[3]
+        scene_requirements = ("PlayerCamera", "LocationRoot")
+        output_directory = Path("assets/models/locations")
+    elif source.parts[-3:-1] == ("art", "blender") and source.name in SCENES:
+        root = source.parents[2]
+        scene_requirements = SCENES[source.name]
+        output_directory = Path("assets/models")
+    else:
+        return None
+    if not (root / "Cargo.toml").is_file() or not (root / "locales/ru.toml").is_file():
+        return None
+    if is_location and not all(char.isascii() and (char.isalnum() or char == "-") for char in source.stem):
+        raise ValueError("Имя файла локации задаётся латинскими буквами, цифрами и дефисами.")
+
+    scene = bpy.context.scene
+    camera_name, anchor_name = scene_requirements
+    if not scene.camera or scene.camera.name != camera_name:
+        raise ValueError(f"Активная камера сцены должна называться {camera_name}.")
+    if scene.objects.get(anchor_name) is None:
+        raise ValueError(f"В сцене нужен объект {anchor_name}.")
+
+    output = root / output_directory / source.with_suffix(".glb").name
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Меняем готовый файл целиком после успешного экспорта.
+    with TemporaryDirectory(dir=output.parent, prefix=f".{source.stem}-export-") as directory:
+        exported = Path(directory) / output.name
+        result = bpy.ops.export_scene.gltf(
+            filepath=str(exported),
+            export_format="GLB",
+            use_active_scene=True,
+            export_cameras=True,
+            export_lights=True,
+            export_animations=False,
+            export_apply=is_location or source.name == "ship.blend",
+        )
+        if result != {"FINISHED"} or not exported.is_file():
+            raise RuntimeError(f"Blender не записал {output.name}.")
+        exported.replace(output)
+    return output
+
+
+@persistent
+def export_on_save(filepath):
+    path = filepath if isinstance(filepath, str) and filepath else bpy.data.filepath
+    if not path:
+        return
+    try:
+        output = export_scene(path)
+        if output:
+            print(f"Until Thaw — обновлена сцена {output}")
+    except (OSError, RuntimeError, ValueError) as error:
+        message = str(error)
+        print(f"Until Thaw — ошибка экспорта сцены. {message}")
+        if not bpy.app.background and bpy.context.window_manager:
+            def draw_message(menu, _context):
+                menu.layout.label(text=message)
+
+            bpy.context.window_manager.popup_menu(draw_message, title="Until Thaw", icon="ERROR")
+
+
+def register():
+    bpy.app.handlers.save_post.append(export_on_save)
+
+
+def unregister():
+    bpy.app.handlers.save_post.remove(export_on_save)

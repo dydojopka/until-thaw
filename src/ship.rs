@@ -1,0 +1,523 @@
+use std::{collections::HashMap, f32::consts::FRAC_PI_2, time::Duration};
+
+use bevy::prelude::*;
+
+const CELL_SIZE: f32 = 2.4;
+const MARKER_TOLERANCE: f32 = 0.05;
+const STEP_DURATION: Duration = Duration::from_millis(280);
+const TURN_DURATION: Duration = Duration::from_millis(180);
+const DOOR_DURATION: Duration = Duration::from_millis(180);
+// В координатах палубы вторая компонента клетки соответствует оси Z Bevy.
+const DIRECTIONS: [IVec2; 4] = [IVec2::NEG_Y, IVec2::X, IVec2::Y, IVec2::NEG_X];
+
+pub enum Action {
+    Forward,
+    Backward,
+    TurnLeft,
+    TurnRight,
+    Interact,
+    Select(usize),
+}
+
+#[derive(Clone, Copy)]
+pub struct Player {
+    cell: IVec2,
+    facing: usize,
+}
+
+impl Player {
+    pub fn cell(self) -> IVec2 {
+        self.cell
+    }
+
+    pub fn direction(self) -> IVec2 {
+        DIRECTIONS[self.facing]
+    }
+}
+
+struct Transition {
+    target: Player,
+    elapsed: Duration,
+    duration: Duration,
+    door: Option<usize>,
+}
+
+impl Transition {
+    fn progress(&self) -> f32 {
+        let (elapsed, duration) = if self.door.is_some() {
+            (self.elapsed.saturating_sub(DOOR_DURATION), STEP_DURATION)
+        } else {
+            (self.elapsed, self.duration)
+        };
+        elapsed.div_duration_f32(duration).min(1.0)
+    }
+}
+
+pub struct Movement {
+    player: Player,
+    transition: Option<Transition>,
+    pending: Option<Action>,
+    selection: Option<usize>,
+    room_return: Option<(Player, usize)>,
+}
+
+impl Movement {
+    pub fn new(player: Player) -> Self {
+        Self {
+            player,
+            transition: None,
+            pending: None,
+            selection: None,
+            room_return: None,
+        }
+    }
+
+    pub fn request(&mut self, action: Action) {
+        if !self
+            .transition
+            .as_ref()
+            .is_some_and(|phase| phase.door.is_some())
+        {
+            self.pending = Some(action);
+        }
+    }
+
+    pub fn fixed_room<'a>(&self, interior: &'a Interior) -> Option<&'a str> {
+        if self.transition.is_some() {
+            return None;
+        }
+        let cell = &interior.cells[&self.player.cell];
+        cell.view.map(|_| cell.room.as_str())
+    }
+
+    pub fn facing_door<'a>(&self, interior: &'a Interior) -> Option<&'a str> {
+        if self.transition.is_some() || self.fixed_room(interior).is_some() {
+            return None;
+        }
+        let (target, _) = interior.doorway(self.player)?;
+        Some(&interior.cells[&target.cell].room)
+    }
+
+    pub fn selection(&self) -> Option<usize> {
+        self.selection
+    }
+
+    pub fn door_animation<'a>(&self, interior: &'a Interior) -> Option<(&'a str, f32)> {
+        let phase = self.transition.as_ref()?;
+        let door = &interior.doors[phase.door?];
+        let remaining = phase.duration.saturating_sub(phase.elapsed);
+        let time = phase.elapsed.min(remaining);
+        Some((
+            &door.name,
+            ease(time.div_duration_f32(DOOR_DURATION).min(1.0)),
+        ))
+    }
+
+    pub fn map_position(&self) -> Player {
+        self.transition
+            .as_ref()
+            .filter(|transition| transition.progress() >= 0.5)
+            .map_or(self.player, |transition| transition.target)
+    }
+
+    pub fn advance(&mut self, interior: &Interior, delta: Duration) -> Option<Transform> {
+        let mut pose = None;
+        if let Some(transition) = &mut self.transition {
+            transition.elapsed += delta;
+            let target = interior.camera(transition.target);
+            if transition.elapsed >= transition.duration {
+                self.player = transition.target;
+                self.transition = None;
+                pose = Some(target);
+            } else {
+                let from = interior.camera(self.player);
+                let eased = ease(transition.progress());
+                pose = Some(
+                    Transform::from_translation(from.translation.lerp(target.translation, eased))
+                        .with_rotation(from.rotation.slerp(target.rotation, eased)),
+                );
+            }
+        }
+        if self.transition.is_none()
+            && let Some(action) = self.pending.take()
+        {
+            match action {
+                Action::Interact => {
+                    let passage = self
+                        .room_return
+                        .take()
+                        .or_else(|| interior.doorway(self.player));
+                    if let Some((target, door)) = passage {
+                        if self.fixed_room(interior).is_none()
+                            && interior.cells[&target.cell].view.is_some()
+                        {
+                            self.room_return = Some((self.player, door));
+                        }
+                        self.selection = None;
+                        self.transition = Some(Transition {
+                            target,
+                            elapsed: Duration::ZERO,
+                            duration: STEP_DURATION + 2 * DOOR_DURATION,
+                            door: Some(door),
+                        });
+                    }
+                }
+                Action::Select(index) => {
+                    if self.fixed_room(interior).is_some() {
+                        self.selection = Some(index);
+                    }
+                }
+                action => {
+                    if let Some(target) = interior.apply(self.player, action) {
+                        self.transition = Some(Transition {
+                            target,
+                            elapsed: Duration::ZERO,
+                            duration: if target.cell == self.player.cell {
+                                TURN_DURATION
+                            } else {
+                                STEP_DURATION
+                            },
+                            door: None,
+                        });
+                    }
+                }
+            }
+        }
+        pose
+    }
+}
+
+fn ease(progress: f32) -> f32 {
+    progress * progress * (3.0 - 2.0 * progress)
+}
+
+struct Cell {
+    center: Vec3,
+    room: String,
+    view: Option<Transform>,
+}
+
+struct Door {
+    center: Vec3,
+    name: String,
+}
+
+pub struct Interior {
+    cells: HashMap<IVec2, Cell>,
+    doors: Vec<Door>,
+    root: Transform,
+    eye_height: f32,
+    pitch: f32,
+    pub start: Player,
+    pub projection: PerspectiveProjection,
+}
+
+impl Interior {
+    pub fn new(
+        root: Transform,
+        camera: Transform,
+        projection: PerspectiveProjection,
+        markers: impl IntoIterator<Item = (String, Transform)>,
+    ) -> Option<Self> {
+        let mut cells = HashMap::new();
+        let mut doors = Vec::new();
+        let mut views = HashMap::new();
+        for (name, transform) in markers {
+            let center = transform.translation;
+            if let Some(position) = name.strip_prefix("Position_") {
+                let (room, index) = position.rsplit_once('_')?;
+                if room.is_empty() || index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return None;
+                }
+                let coordinate = cell_at(center)?;
+                let cell = Cell {
+                    center,
+                    room: room.to_owned(),
+                    view: None,
+                };
+                if cells.insert(coordinate, cell).is_some() {
+                    return None;
+                }
+            } else if let Some(name) = name.strip_prefix("Door_") {
+                doors.push(Door {
+                    center,
+                    name: name.to_owned(),
+                });
+            } else if let Some(room) = name.strip_prefix("RoomView_") {
+                views.insert(room.to_owned(), transform);
+            }
+        }
+
+        for cell in cells.values_mut() {
+            cell.view = views.get(&cell.room).copied();
+        }
+
+        let cell = cell_at(camera.translation)?;
+        let start = cells.get(&cell)?;
+        let eye_height = camera.translation.y - start.center.y;
+        let facing = heading(start.view.unwrap_or(camera));
+        Some(Self {
+            cells,
+            doors,
+            root,
+            eye_height,
+            pitch: camera.forward().y.asin(),
+            start: Player { cell, facing },
+            projection,
+        })
+    }
+
+    pub fn has_cell(&self, cell: IVec2) -> bool {
+        self.cells.contains_key(&cell)
+    }
+
+    fn apply(&self, mut player: Player, action: Action) -> Option<Player> {
+        let from = self.cells.get(&player.cell)?;
+        if from.view.is_some() {
+            return None;
+        }
+        match action {
+            Action::TurnLeft => player.facing = (player.facing + 3) % DIRECTIONS.len(),
+            Action::TurnRight => player.facing = (player.facing + 1) % DIRECTIONS.len(),
+            Action::Forward | Action::Backward => {
+                let facing = player.direction();
+                let step = if matches!(action, Action::Forward) {
+                    facing
+                } else {
+                    -facing
+                };
+                let destination = player.cell + step;
+                let to = self.cells.get(&destination)?;
+                if from.room != to.room || (from.center.y - to.center.y).abs() > MARKER_TOLERANCE {
+                    return None;
+                }
+                player.cell = destination;
+            }
+            Action::Interact | Action::Select(_) => return None,
+        }
+        Some(player)
+    }
+
+    fn doorway(&self, player: Player) -> Option<(Player, usize)> {
+        let from = &self.cells[&player.cell];
+        let passage = |facing: usize| {
+            let cell = player.cell + DIRECTIONS[facing];
+            let to = self.cells.get(&cell)?;
+            if from.room == to.room || (from.center.y - to.center.y).abs() > MARKER_TOLERANCE {
+                return None;
+            }
+            let midpoint = from.center.midpoint(to.center);
+            let door = self.doors.iter().position(|door| {
+                door.center.distance_squared(midpoint) <= MARKER_TOLERANCE * MARKER_TOLERANCE
+            })?;
+            // При старте в фиксированном отсеке позиции до входа ещё нет.
+            let facing = if from.view.is_some() {
+                (facing + 2) % DIRECTIONS.len()
+            } else {
+                facing
+            };
+            let facing = to.view.map_or(facing, heading);
+            Some((Player { cell, facing }, door))
+        };
+        if from.view.is_some() {
+            (0..DIRECTIONS.len()).find_map(passage)
+        } else {
+            passage(player.facing)
+        }
+    }
+
+    pub fn camera(&self, player: Player) -> Transform {
+        let cell = &self.cells[&player.cell];
+        if let Some(view) = cell.view {
+            return Transform::from_translation(self.root.transform_point(view.translation))
+                .with_rotation(self.root.rotation * view.rotation);
+        }
+        let yaw = Quat::from_rotation_y(-FRAC_PI_2 * player.facing as f32);
+        Transform::from_translation(
+            self.root
+                .transform_point(cell.center + Vec3::Y * self.eye_height),
+        )
+        .with_rotation(self.root.rotation * yaw * Quat::from_rotation_x(self.pitch))
+    }
+}
+
+fn heading(camera: Transform) -> usize {
+    let forward = camera.forward();
+    let direction = (forward.x.atan2(-forward.z) / FRAC_PI_2).round() as i32;
+    direction.rem_euclid(4) as usize
+}
+
+fn cell_at(position: Vec3) -> Option<IVec2> {
+    let point = Vec2::new(position.x, position.z);
+    let cell = (point / CELL_SIZE).round();
+    (point.distance_squared(cell * CELL_SIZE) <= MARKER_TOLERANCE * MARKER_TOLERANCE)
+        .then(|| cell.as_ivec2())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_interior() -> Result<Interior, &'static str> {
+        let markers = [
+            ("Position_Corridor_1", Vec3::ZERO),
+            ("Position_Corridor_2", Vec3::NEG_Z * CELL_SIZE),
+            ("Position_Storage_1", Vec3::X * CELL_SIZE),
+            ("Position_Workshop_2", Vec3::new(CELL_SIZE, 0.0, -CELL_SIZE)),
+            ("Door_Storage", Vec3::X * CELL_SIZE / 2.0),
+            ("RoomView_Storage", Vec3::new(1.72, 1.6, 0.0)),
+            ("RoomView_Workshop", Vec3::new(1.72, 1.6, -CELL_SIZE)),
+        ];
+        Interior::new(
+            Transform::IDENTITY,
+            Transform::from_xyz(0.0, 1.6, 0.0),
+            PerspectiveProjection::default(),
+            markers.map(|(name, center)| {
+                let pose = Transform::from_translation(center);
+                let pose = if name == "RoomView_Storage" {
+                    pose.looking_to(Vec3::X, Vec3::Y)
+                } else {
+                    pose
+                };
+                (name.to_owned(), pose)
+            }),
+        )
+        .ok_or("invalid layout")
+    }
+
+    #[test]
+    fn follows_doorways_and_rotates_relative_to_the_current_cell() -> Result<(), &'static str> {
+        let interior = test_interior()?;
+        let start = interior.start;
+        assert!(interior.apply(start, Action::Backward).is_none());
+        let corridor = interior.apply(start, Action::Forward).ok_or("corridor")?;
+        assert_eq!(corridor.cell, IVec2::NEG_Y);
+        let wall = interior.apply(corridor, Action::TurnRight).ok_or("turn")?;
+        assert!(interior.apply(wall, Action::Forward).is_none());
+        let right = interior.apply(start, Action::TurnRight).ok_or("turn")?;
+        assert!(interior.camera(right).forward().abs_diff_eq(Vec3::X, 1e-5));
+        assert!(interior.apply(right, Action::Forward).is_none());
+        let (storage, _) = interior.doorway(right).ok_or("door")?;
+        assert_eq!(storage.cell, IVec2::X);
+        assert!(interior.apply(storage, Action::Backward).is_none());
+        assert!(interior.apply(storage, Action::TurnRight).is_none());
+        let (returned, _) = interior.doorway(storage).ok_or("return")?;
+        assert_eq!(returned.cell, start.cell);
+        Ok(())
+    }
+
+    #[test]
+    fn opens_the_door_before_crossing_and_enables_room_actions_afterward()
+    -> Result<(), &'static str> {
+        let interior = test_interior()?;
+        let at_door = interior
+            .apply(interior.start, Action::TurnRight)
+            .ok_or("turn")?;
+        let mut movement = Movement::new(at_door);
+        assert_eq!(movement.facing_door(&interior), Some("Storage"));
+        movement.request(Action::Interact);
+        movement.advance(&interior, Duration::ZERO);
+        let opening = movement
+            .advance(&interior, DOOR_DURATION)
+            .ok_or("opening")?;
+        assert!(
+            opening
+                .translation
+                .abs_diff_eq(interior.camera(at_door).translation, 1e-5)
+        );
+        assert_eq!(movement.door_animation(&interior), Some(("Storage", 1.0)));
+        assert!(movement.fixed_room(&interior).is_none());
+
+        let arrival = movement
+            .advance(&interior, STEP_DURATION)
+            .ok_or("arrived")?;
+        assert_eq!(arrival.translation.x, 1.72);
+        movement.advance(&interior, DOOR_DURATION);
+        assert!(movement.door_animation(&interior).is_none());
+        assert_eq!(movement.fixed_room(&interior), Some("Storage"));
+        movement.request(Action::Select(1));
+        movement.advance(&interior, Duration::ZERO);
+        assert_eq!(movement.selection(), Some(1));
+        movement.request(Action::TurnRight);
+        assert!(movement.advance(&interior, Duration::ZERO).is_none());
+        movement.request(Action::Interact);
+        movement.advance(&interior, Duration::ZERO);
+        let halfway_back = movement
+            .advance(&interior, DOOR_DURATION + STEP_DURATION / 2)
+            .ok_or("return step")?;
+        assert!((0.0..arrival.translation.x).contains(&halfway_back.translation.x));
+        assert!(halfway_back.forward().abs_diff_eq(*arrival.forward(), 1e-5));
+        let back = movement
+            .advance(&interior, DOOR_DURATION + STEP_DURATION / 2)
+            .ok_or("returned to corridor")?;
+        assert_eq!(back, interior.camera(at_door));
+        assert_eq!(movement.map_position().direction(), at_door.direction());
+        assert_eq!(movement.selection(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn backs_out_when_starting_in_a_fixed_room() -> Result<(), &'static str> {
+        let interior = test_interior()?;
+        let at_door = interior
+            .apply(interior.start, Action::TurnRight)
+            .ok_or("turn")?;
+        let (room, _) = interior.doorway(at_door).ok_or("room")?;
+        let mut movement = Movement::new(room);
+        movement.request(Action::Interact);
+        movement.advance(&interior, Duration::ZERO);
+        let back = movement
+            .advance(&interior, STEP_DURATION + 2 * DOOR_DURATION)
+            .ok_or("exit from the starting room")?;
+        assert_eq!(back, interior.camera(at_door));
+        Ok(())
+    }
+
+    #[test]
+    fn animates_between_cells_and_buffers_one_turn() -> Result<(), &'static str> {
+        let interior = test_interior()?;
+        let mut movement = Movement::new(interior.start);
+        movement.request(Action::Backward);
+        assert!(movement.advance(&interior, Duration::ZERO).is_none());
+        assert!(movement.advance(&interior, STEP_DURATION).is_none());
+
+        movement.request(Action::Forward);
+        assert!(movement.advance(&interior, Duration::ZERO).is_none());
+        let quarter = movement
+            .advance(&interior, STEP_DURATION / 4)
+            .ok_or("no intermediate pose")?;
+        assert!((-CELL_SIZE / 2.0..0.0).contains(&quarter.translation.z));
+        assert_eq!(movement.map_position().cell(), IVec2::ZERO);
+        let halfway = movement
+            .advance(&interior, STEP_DURATION / 4)
+            .ok_or("no midpoint")?;
+        assert_eq!(halfway.translation.z, -CELL_SIZE / 2.0);
+        assert_eq!(movement.map_position().cell(), IVec2::NEG_Y);
+
+        movement.request(Action::Forward);
+        movement.request(Action::TurnLeft);
+        let end = movement
+            .advance(&interior, STEP_DURATION / 2)
+            .ok_or("step did not finish")?;
+        assert_eq!(end.translation.z, -CELL_SIZE);
+        assert_eq!(movement.map_position().direction(), IVec2::NEG_Y);
+
+        let turning = movement
+            .advance(&interior, TURN_DURATION / 2)
+            .ok_or("buffered turn was lost")?;
+        assert_eq!(turning.translation, end.translation);
+        assert!(
+            turning
+                .forward()
+                .abs_diff_eq(Vec3::new(-1.0, 0.0, -1.0).normalize(), 1e-5)
+        );
+        assert_eq!(movement.map_position().direction(), IVec2::NEG_X);
+        let completed = movement
+            .advance(&interior, TURN_DURATION / 2)
+            .ok_or("turn did not finish")?;
+        assert!(completed.forward().abs_diff_eq(Vec3::NEG_X, 1e-5));
+        assert!(movement.advance(&interior, TURN_DURATION).is_none());
+        Ok(())
+    }
+}

@@ -1,23 +1,37 @@
 # Until Thaw
 
-Трёхмерный научно-фантастический психологический хоррор для системного терминала Windows и Linux. Игра задумана как сочетание симулятора, исследования и цветной ASCII-графики. Текущая версия выводит название проекта в терминал.
+## Скачать
 
-## Сборка и запуск
-
-Установите Git и [rustup](https://rust-lang.org/tools/install/). Версия Rust и компоненты указаны в `rust-toolchain.toml`.
-
-- На Windows установите Visual Studio Build Tools с компонентами MSVC C++ и Windows SDK. Для сборки откройте x64 Native Tools Command Prompt или x64 Developer PowerShell.
-- На Linux установите C-компилятор и компоновщик. В Arch Linux они входят в `base-devel`, в Ubuntu — в `build-essential`.
-
-В корне проекта выполните:
+Установите Git, [Git LFS](https://git-lfs.com/) и [rustup](https://rust-lang.org/tools/install/).
 
 ```sh
-cargo build --locked
-cargo run --locked
+git lfs install
+git clone https://github.com/dydojopka/until-thaw.git
+cd until-thaw
+git lfs pull
 ```
 
-## Игровые ресурсы
+Если проект уже клонирован, выполните `git lfs pull` из его корня, чтобы загрузить игровые ресурсы.
 
-Модели и бинарные ресурсы отслеживаются через [Git LFS](https://git-lfs.com/). Для работы с ними установите Git LFS. В клоне без собственного хука `pre-push` запустите `git lfs install --local`. Для загрузки ресурсов текущей версии используйте `git lfs pull`.
+## Собрать
 
-Готовые игровые модели размещайте в `assets/models/`. При добавлении нового бинарного формата сначала задайте правило LFS в `.gitattributes`. После `git add` проверьте файл командой `git lfs ls-files`.
+- Windows. Установите Visual Studio Build Tools с набором «Разработка классических приложений на C++» и Windows SDK. Используйте Developer PowerShell для x64 или x64 Native Tools Command Prompt.
+- Linux. Установите C-компилятор и компоновщик. В Ubuntu они входят в `build-essential`, в Arch Linux — в `base-devel`.
+
+Выполните сборку из корня проекта.
+
+```sh
+cargo build --release --locked
+```
+
+Версия Rust задана в `rust-toolchain.toml`.
+
+## Запустить
+
+Откройте терминал с поддержкой True Color и размером от 120 × 30 символов. Запустите игру из корня проекта.
+
+```sh
+cargo run --release --locked
+```
+
+Собранный файл можно запустить напрямую из корня проекта. В PowerShell используйте `.\target\release\until-thaw.exe`, в Linux — `./target/release/until-thaw`.
