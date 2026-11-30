@@ -44,6 +44,9 @@ name = "Коридор"
 [ship_rooms.CaptainCabin]
 name = "Каюта капитана"
 
+[ship_rooms.CaptainCryo]
+name = "Криокамера"
+
 [ship_rooms.Airlock]
 name = "Шлюз"
 actions = [

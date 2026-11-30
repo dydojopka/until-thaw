@@ -225,6 +225,7 @@ fn build_interior(
             let name = nodes.names.get(entity).ok()?.as_str();
             if !name.starts_with("Position_")
                 && !name.starts_with("Door_")
+                && !name.starts_with("Passage_")
                 && !name.starts_with("RoomView_")
             {
                 return None;
