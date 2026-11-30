@@ -5,7 +5,6 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 pub struct Strings {
     pub status: String,
-    pub controls: String,
     pub running: String,
     pub paused: String,
     pub loading: String,
@@ -29,8 +28,6 @@ pub struct MenuStrings {
     pub stage: String,
     pub settings: String,
     pub exit: String,
-    pub controls: String,
-    pub stage_controls: String,
     pub scene_unavailable: String,
 }
 
@@ -40,21 +37,13 @@ pub struct SettingsStrings {
     pub ascii_fill: String,
     pub enabled: String,
     pub disabled: String,
-    pub description: String,
     pub preview: String,
-    pub controls: String,
     pub load_error: String,
     pub save_error: String,
 }
 
 #[derive(Deserialize)]
 pub struct ShipStrings {
-    pub title: String,
-    pub controls: String,
-    pub movement_controls: String,
-    pub room_controls: String,
-    pub door_prompt: String,
-    pub door_in_motion: String,
     pub scene_unavailable: String,
     pub interior_unavailable: String,
 }
@@ -64,27 +53,41 @@ pub struct RoomStrings {
     pub name: String,
     #[serde(default)]
     pub actions: Vec<RoomActionStrings>,
+    #[serde(default)]
+    pub dialogue: Vec<String>,
 }
 
 #[derive(Deserialize)]
 pub struct LocationStrings {
-    pub title: String,
-    pub controls: String,
-    pub room_controls: String,
     pub unavailable: String,
 }
 
 #[derive(Deserialize)]
 pub struct RoomActionStrings {
     pub label: String,
-    pub result: String,
+    pub result: DialogueText,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum DialogueText {
+    Single(String),
+    Sequence(Vec<String>),
+}
+
+impl DialogueText {
+    pub fn pages(&self) -> &[String] {
+        match self {
+            Self::Single(text) => std::slice::from_ref(text),
+            Self::Sequence(pages) => pages,
+        }
+    }
 }
 
 #[derive(Deserialize)]
 pub struct TerminalBenchmarkStrings {
     pub monochrome: String,
     pub rgb: String,
-    pub title: String,
     pub result: String,
     pub invalid_size: String,
     pub resized: String,

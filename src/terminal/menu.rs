@@ -8,7 +8,7 @@ use ratatui::{
 
 use crate::locale::Strings;
 
-use super::{draw_pixels, fit_image};
+use super::{draw_pixels, fit_image, theme};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Selection {
@@ -40,17 +40,16 @@ impl Selection {
 
 pub(super) fn draw(
     frame: &mut Frame,
-    area: Rect,
     pixels: Option<&[u8]>,
     selection: Selection,
     strings: &Strings,
     scene_unavailable: bool,
     ascii_fill: bool,
 ) {
-    let body = Rect::new(area.x, area.y, area.width, area.height - 1);
-    let image = fit_image(body);
+    let area = frame.area();
+    let image = fit_image(area);
     if let Some(pixels) = pixels {
-        draw_pixels(frame, body, pixels, ascii_fill);
+        draw_pixels(frame, area, pixels, ascii_fill);
     } else {
         centered(
             frame,
@@ -61,19 +60,18 @@ pub(super) fn draw(
             } else {
                 &strings.loading
             },
-            Color::Gray,
+            theme::SECONDARY,
         );
     }
 
     let title_colors = [
-        Color::Rgb(220, 243, 250),
-        Color::Rgb(200, 232, 244),
-        Color::Rgb(171, 216, 233),
-        Color::Rgb(139, 193, 216),
-        Color::Rgb(107, 165, 193),
+        Color::Rgb(255, 216, 216),
+        Color::Rgb(255, 196, 197),
+        theme::HIGHLIGHT,
+        Color::Rgb(225, 137, 138),
+        theme::ACCENT,
     ];
-    let title = strings.menu.title.lines().take(title_colors.len());
-    for (row, (line, color)) in title.zip(title_colors).enumerate() {
+    for (row, (line, color)) in strings.menu.title.lines().zip(title_colors).enumerate() {
         centered(frame, image, image.y + 1 + row as u16, line, color);
     }
 
@@ -82,8 +80,8 @@ pub(super) fn draw(
     frame.render_widget(
         Block::new()
             .borders(Borders::ALL)
-            .border_style(Color::Rgb(74, 112, 132))
-            .style(Style::new().bg(Color::Rgb(12, 21, 32))),
+            .border_style(theme::BORDER)
+            .style(Style::new().bg(theme::PANEL)),
         panel,
     );
 
@@ -105,26 +103,18 @@ pub(super) fn draw(
             (
                 '>',
                 Style::new()
-                    .fg(Color::Rgb(255, 209, 147))
-                    .bg(Color::Rgb(33, 49, 61))
+                    .fg(theme::HIGHLIGHT)
+                    .bg(theme::SELECTION)
                     .bold(),
             )
         } else {
-            (' ', Style::new().fg(Color::Rgb(170, 191, 204)))
+            (' ', Style::new().fg(theme::TEXT))
         };
         frame.render_widget(
             Paragraph::new(format!(" {marker}  {label}")).style(style),
             row,
         );
     }
-
-    centered(
-        frame,
-        area,
-        area.bottom() - 1,
-        &strings.menu.controls,
-        Color::Rgb(148, 174, 191),
-    );
 }
 
 fn centered(frame: &mut Frame, area: Rect, y: u16, text: &str, color: Color) {

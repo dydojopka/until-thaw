@@ -1,9 +1,8 @@
-status = "Until Thaw  /  Тестовая сцена     Объекты: {objects}     FPS: {fps}     {motion}"
-controls = "Пробел — пауза     B — нагрузка     Esc — выход"
+status = "Объекты: {objects}     FPS: {fps}     {motion}"
 running = "Анимация"
 paused = "Пауза"
 loading = "Ожидание кадра от видеокарты…"
-small_terminal = "Увеличьте терминал до {columns} × {rows} символов.  Esc — выход"
+small_terminal = "Требуемый размер терминала — {columns} × {rows} символов."
 frame_timeout = "Видеокарта не вернула кадр."
 terminal_required = "Запустите Until Thaw в системном терминале."
 usage = "Использование: until-thaw [--locale КОД] [--location ИМЯ | --ship-preview | --uncapped | --benchmark | --terminal-benchmark]"
@@ -21,8 +20,6 @@ ship = "На борт"
 stage = "Тестовая сцена"
 settings = "Настройки"
 exit = "Выход"
-controls = "↑/↓ — выбор   Enter — открыть   Esc — выход"
-stage_controls = "Пробел — пауза     B — нагрузка     Esc — главное меню"
 scene_unavailable = "Не удалось загрузить сцену меню. Проверьте assets/models/menu.glb."
 
 [settings]
@@ -30,26 +27,15 @@ title = "Настройки"
 ascii_fill = "Заливка ASCII"
 enabled = "Вкл."
 disabled = "Выкл."
-description = "Окрашивает фон ячеек в цвет сцены."
 preview = "Предпросмотр"
-controls = "←/→ — выкл./вкл.   Enter / Пробел — переключить   Esc — назад"
 load_error = "Не удалось прочитать settings.json. Используются значения по умолчанию. {error}"
 save_error = "Не удалось сохранить settings.json. {error}"
 
 [ship]
-title = "Until Thaw  /  Корабль-база"
-controls = "Esc — выход"
-movement_controls = "↑/W — вперёд   ↓/S — назад   ←/A и →/D — поворот   E/У — дверь   Esc — главное меню"
-room_controls = "1–9 — выбрать действие   E/У — в коридор   Esc — главное меню"
-door_prompt = "E/У — открыть дверь · {room}"
-door_in_motion = "Дверь движется…"
 scene_unavailable = "Не удалось загрузить корабль. Проверьте assets/models/ship.glb."
 interior_unavailable = "Не удалось открыть палубу. Проверьте разметку и экспорт ship.blend."
 
 [location]
-title = "Until Thaw  /  Локация"
-controls = "↑/W — вперёд   ↓/S — назад   ←/A и →/D — поворот   E/У — дверь   Esc — выход"
-room_controls = "1–9 — выбрать действие   E/У — выйти из комнаты   Esc — выход"
 unavailable = "Не удалось открыть локацию. Проверьте GLB и разметку передвижения."
 
 [ship_rooms.Corridor]
@@ -61,7 +47,7 @@ name = "Каюта капитана"
 [ship_rooms.Airlock]
 name = "Шлюз"
 actions = [
-    { label = "Осмотреть панель шлюза", result = "На панели показаны внутренний и наружный люки. Индикаторы давления расположены между ними." },
+    { label = "Осмотреть панель шлюза", result = ["На панели показаны внутренний и наружный люки.", "Индикаторы давления расположены между ними."] },
     { label = "Осмотреть шкафы скафандров", result = "По обе стороны прохода стоят шкафы с креплениями для скафандров." },
 ]
 
@@ -103,7 +89,6 @@ actions = [
 [terminal_benchmark]
 monochrome = "Одноцветный ASCII"
 rgb = "ASCII с RGB-цветом"
-title = "Замер вывода  /  {mode}  /  Esc — прервать"
 result = "{mode}  /  {columns} × {rows} ячеек  /  {frames} кадров за {seconds} с  /  {fps} кадр/с  /  {cells_per_second} ячеек/с"
 invalid_size = "Для замера нужна хотя бы одна колонка и две строки терминала."
 resized = "Размер терминала изменился во время замера. Запустите замер повторно."

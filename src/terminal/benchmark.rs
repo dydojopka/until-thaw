@@ -16,7 +16,7 @@ use ratatui::{
 
 use crate::locale::TerminalBenchmarkStrings;
 
-use super::{draw_line, is_exit_key, with_terminal};
+use super::{draw_line, is_exit_key, theme, with_terminal};
 
 const WARMUP: Duration = Duration::from_secs(1);
 const MEASUREMENT: Duration = Duration::from_secs(5);
@@ -43,8 +43,7 @@ pub fn run(strings: &TerminalBenchmarkStrings) -> io::Result<()> {
 
         let mut samples = Vec::new();
         for (mode, colored) in [(&strings.monochrome, false), (&strings.rgb, true)] {
-            let title = strings.title.replace("{mode}", mode);
-            let Some(sample) = measure(terminal, size, colored, &title, &strings.resized)? else {
+            let Some(sample) = measure(terminal, size, colored, mode, &strings.resized)? else {
                 break;
             };
             samples.push((mode, sample));
@@ -97,7 +96,7 @@ fn measure(
 
         let drawn = terminal.draw(|frame| {
             let area = frame.area();
-            draw_line(frame, area, area.y, title, Color::LightCyan);
+            draw_line(frame, area, area.y, title, theme::ACCENT);
             let body = Rect::new(
                 area.x,
                 area.y.saturating_add(1),

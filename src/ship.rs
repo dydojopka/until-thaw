@@ -16,7 +16,6 @@ pub enum Action {
     TurnLeft,
     TurnRight,
     Interact,
-    Select(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -57,7 +56,6 @@ pub struct Movement {
     player: Player,
     transition: Option<Transition>,
     pending: Option<Action>,
-    selection: Option<usize>,
     room_return: Option<(Player, usize)>,
 }
 
@@ -67,7 +65,6 @@ impl Movement {
             player,
             transition: None,
             pending: None,
-            selection: None,
             room_return: None,
         }
     }
@@ -88,18 +85,6 @@ impl Movement {
         }
         let cell = &interior.cells[&self.player.cell];
         cell.view.map(|_| cell.room.as_str())
-    }
-
-    pub fn facing_door<'a>(&self, interior: &'a Interior) -> Option<&'a str> {
-        if self.transition.is_some() || self.fixed_room(interior).is_some() {
-            return None;
-        }
-        let (target, _) = interior.doorway(self.player)?;
-        Some(&interior.cells[&target.cell].room)
-    }
-
-    pub fn selection(&self) -> Option<usize> {
-        self.selection
     }
 
     pub fn door_animation<'a>(&self, interior: &'a Interior) -> Option<(&'a str, f32)> {
@@ -153,18 +138,12 @@ impl Movement {
                         {
                             self.room_return = Some((self.player, door));
                         }
-                        self.selection = None;
                         self.transition = Some(Transition {
                             target,
                             elapsed: Duration::ZERO,
                             duration: STEP_DURATION + 2 * DOOR_DURATION,
                             door: Some(door),
                         });
-                    }
-                }
-                Action::Select(index) => {
-                    if self.fixed_room(interior).is_some() {
-                        self.selection = Some(index);
                     }
                 }
                 action => {
@@ -294,7 +273,7 @@ impl Interior {
                 }
                 player.cell = destination;
             }
-            Action::Interact | Action::Select(_) => return None,
+            Action::Interact => return None,
         }
         Some(player)
     }
@@ -408,14 +387,12 @@ mod tests {
     }
 
     #[test]
-    fn opens_the_door_before_crossing_and_enables_room_actions_afterward()
-    -> Result<(), &'static str> {
+    fn opens_the_door_before_crossing_into_a_fixed_room() -> Result<(), &'static str> {
         let interior = test_interior()?;
         let at_door = interior
             .apply(interior.start, Action::TurnRight)
             .ok_or("turn")?;
         let mut movement = Movement::new(at_door);
-        assert_eq!(movement.facing_door(&interior), Some("Storage"));
         movement.request(Action::Interact);
         movement.advance(&interior, Duration::ZERO);
         let opening = movement
@@ -436,9 +413,6 @@ mod tests {
         movement.advance(&interior, DOOR_DURATION);
         assert!(movement.door_animation(&interior).is_none());
         assert_eq!(movement.fixed_room(&interior), Some("Storage"));
-        movement.request(Action::Select(1));
-        movement.advance(&interior, Duration::ZERO);
-        assert_eq!(movement.selection(), Some(1));
         movement.request(Action::TurnRight);
         assert!(movement.advance(&interior, Duration::ZERO).is_none());
         movement.request(Action::Interact);
@@ -453,7 +427,6 @@ mod tests {
             .ok_or("returned to corridor")?;
         assert_eq!(back, interior.camera(at_door));
         assert_eq!(movement.map_position().direction(), at_door.direction());
-        assert_eq!(movement.selection(), None);
         Ok(())
     }
 

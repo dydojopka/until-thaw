@@ -1,8 +1,10 @@
 pub mod benchmark;
+mod dialog;
 mod menu;
 mod minimap;
 mod settings_screen;
 mod ship_screen;
+mod theme;
 
 use std::{
     io,
@@ -11,11 +13,7 @@ use std::{
 };
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::{
-    DefaultTerminal, Frame,
-    layout::Rect,
-    style::{Color, Style},
-};
+use ratatui::{DefaultTerminal, Frame, layout::Rect, style::Color};
 
 use crate::{
     locale::Strings,
@@ -25,12 +23,13 @@ use crate::{
     ship::Action,
 };
 
+use dialog::RoomDialog;
+
 const MIN_COLUMNS: u16 = 120;
 const MIN_ROWS: u16 = 30;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const FRAME_TIMEOUT: Duration = Duration::from_secs(20);
 const PALETTE: [char; 10] = [' ', '.', ':', '-', '=', '+', '*', '#', '%', '@'];
-const SHIP_PANEL_STYLE: Style = Style::new().fg(Color::LightCyan).bg(Color::Rgb(12, 21, 32));
 
 pub fn run(
     renderer: &mut Renderer,
@@ -120,6 +119,7 @@ fn display_loop(
     let mut last_readback = deadline;
     let mut rate = FrameRate::new(deadline);
     let mut pixels = None;
+    let mut room_dialog: Option<RoomDialog<'_>> = None;
 
     loop {
         if event::poll(deadline.saturating_duration_since(Instant::now()))? {
@@ -183,13 +183,17 @@ fn display_loop(
                         rate = FrameRate::new(Instant::now());
                         None
                     }
-                    (Screen::Ship | Screen::Location, _) => {
-                        if let Some(action) = ship_action(key) {
-                            let size = terminal.size()?;
-                            if fits(size.width, size.height)
-                                && ship_screen::is_offered(&action, renderer, strings)
-                            {
+                    (Screen::Ship | Screen::Location, code)
+                        if !key.modifiers.intersects(
+                            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                        ) =>
+                    {
+                        let size = terminal.size()?;
+                        if fits(size.width, size.height) {
+                            if let Some(action) = ship_action(code) {
                                 renderer.location_action(action);
+                            } else if let Some(dialog) = &mut room_dialog {
+                                dialog.handle_key(code);
                             }
                         }
                         None
@@ -204,6 +208,7 @@ fn display_loop(
                         last_readback = deadline;
                         rate = FrameRate::new(deadline);
                         pixels = None;
+                        room_dialog = None;
                     }
                     screen = next;
                 }
@@ -223,6 +228,13 @@ fn display_loop(
                 last_readback = Instant::now();
                 pixels = Some(frame);
                 has_new_frame = true;
+            }
+            if matches!(screen, Screen::Ship | Screen::Location) && pixels.is_some() {
+                RoomDialog::update(
+                    &mut room_dialog,
+                    ship_screen::active_room(renderer, strings),
+                    delta,
+                );
             }
             if now.saturating_duration_since(last_readback) >= FRAME_TIMEOUT
                 && !(screen.view() != View::Stage && renderer.scene_unavailable())
@@ -246,7 +258,6 @@ fn display_loop(
                 match screen {
                     Screen::Menu => menu::draw(
                         frame,
-                        area,
                         pixels.as_deref(),
                         selection,
                         strings,
@@ -268,17 +279,21 @@ fn display_loop(
                         settings,
                         &rate,
                         strings,
-                        initial_view == View::Menu,
                         preferences.ascii_fill,
                     ),
-                    Screen::Ship | Screen::ShipPreview | Screen::Location => ship_screen::draw(
-                        frame,
-                        pixels.as_deref(),
-                        renderer,
-                        screen.view(),
-                        strings,
-                        preferences.ascii_fill,
-                    ),
+                    Screen::Ship | Screen::ShipPreview | Screen::Location => {
+                        ship_screen::draw(
+                            frame,
+                            pixels.as_deref(),
+                            renderer,
+                            screen.view(),
+                            strings,
+                            preferences.ascii_fill,
+                        );
+                        if let Some(dialog) = &room_dialog {
+                            dialog.draw(frame);
+                        }
+                    }
                 }
                 shown = has_new_frame;
             } else {
@@ -286,27 +301,20 @@ fn display_loop(
                     .small_terminal
                     .replace("{columns}", &MIN_COLUMNS.to_string())
                     .replace("{rows}", &MIN_ROWS.to_string());
-                draw_line(frame, area, area.y, &message, Color::LightYellow);
+                draw_line(frame, area, area.y, &message, theme::HIGHLIGHT);
             }
         })?;
         rate.record(shown, Instant::now());
     }
 }
 
-fn ship_action(key: KeyEvent) -> Option<Action> {
-    if key
-        .modifiers
-        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
-    {
-        return None;
-    }
-    match key.code {
+fn ship_action(code: KeyCode) -> Option<Action> {
+    match code {
         KeyCode::Up | KeyCode::Char('w' | 'W' | 'ц' | 'Ц') => Some(Action::Forward),
         KeyCode::Down | KeyCode::Char('s' | 'S' | 'ы' | 'Ы') => Some(Action::Backward),
         KeyCode::Left | KeyCode::Char('a' | 'A' | 'ф' | 'Ф') => Some(Action::TurnLeft),
         KeyCode::Right | KeyCode::Char('d' | 'D' | 'в' | 'В') => Some(Action::TurnRight),
         KeyCode::Char('e' | 'E' | 'у' | 'У') => Some(Action::Interact),
-        KeyCode::Char(digit @ '1'..='9') => Some(Action::Select(digit as usize - '1' as usize)),
         _ => None,
     }
 }
@@ -321,7 +329,6 @@ fn draw_scene(
     settings: Settings,
     rate: &FrameRate,
     strings: &Strings,
-    has_menu: bool,
     ascii_fill: bool,
 ) {
     let area = frame.area();
@@ -338,20 +345,9 @@ fn draw_scene(
         .replace("{objects}", &settings.load.object_count().to_string())
         .replace("{fps}", &rate_text)
         .replace("{motion}", motion);
-    draw_line(frame, area, area.y, &status, Color::LightCyan);
-    draw_line(
-        frame,
-        area,
-        area.bottom() - 1,
-        if has_menu {
-            &strings.menu.stage_controls
-        } else {
-            &strings.controls
-        },
-        Color::Gray,
-    );
+    draw_line(frame, area, area.y, &status, theme::ACCENT);
 
-    let body = Rect::new(area.x, area.y + 1, area.width, area.height - 2);
+    let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
     if let Some(pixels) = pixels {
         draw_pixels(frame, body, pixels, ascii_fill);
     } else {
@@ -360,7 +356,7 @@ fn draw_scene(
             body,
             body.y + body.height / 2,
             &strings.loading,
-            Color::Gray,
+            theme::SECONDARY,
         );
     }
 }
