@@ -38,6 +38,41 @@ interior_unavailable = "Не удалось открыть палубу. Про�
 [location]
 unavailable = "Не удалось открыть локацию. Проверьте GLB и разметку передвижения."
 
+[inventory]
+title = "Инвентарь"
+inspection = "Осмотр"
+integrity = "Целостность"
+indicator_relay = "Реле самопроверки"
+indicator_handshake = "Запрос и ответ"
+indicator_matrix = "Скан матрицы"
+indicator_circuit = "Контрольный контур"
+operational = "Исправен"
+damaged = "Повреждён"
+critical = "Критично"
+offline = "Отказ"
+effects = "Эффекты"
+frost = "Обледенение"
+self_repair = "Саморемонт"
+empty = "Свободный слот"
+unavailable = "Модель недоступна"
+repair_kit = { name = "Ремкомплект", description = "Набор деталей для полевого ремонта повреждённых узлов." }
+battery = { name = "Батарея", description = "Сменный элемент питания. Полностью восстанавливает заряд аккумулятора робота." }
+ice_sample = { name = "Образец льда", description = "Проба для анализа на борту. Корпус поддерживает температуру образца." }
+pass = { name = "Пропуск", description = "Карта доступа к служебным отсекам корабля." }
+
+[inventory.system_report]
+title = "Сводка ОС"
+model = "R-01"
+os = "ОС"
+os_name = "Иней"
+processor = "Процессор"
+charge = "Заряд"
+chassis = "Корпус"
+chassis_healthy = "Цел"
+chassis_damaged = "Деформация"
+chassis_critical = "Пробой"
+no_data = "Нет данных"
+
 [ship_rooms.Corridor]
 name = "Коридор"
 

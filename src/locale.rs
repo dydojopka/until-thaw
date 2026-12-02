@@ -17,6 +17,7 @@ pub struct Strings {
     pub settings: SettingsStrings,
     pub ship: ShipStrings,
     pub location: LocationStrings,
+    pub inventory: InventoryStrings,
     pub ship_rooms: HashMap<String, RoomStrings>,
     pub terminal_benchmark: TerminalBenchmarkStrings,
 }
@@ -63,6 +64,52 @@ pub struct LocationStrings {
 }
 
 #[derive(Deserialize)]
+pub struct InventoryStrings {
+    pub title: String,
+    pub inspection: String,
+    pub integrity: String,
+    pub indicator_relay: String,
+    pub indicator_handshake: String,
+    pub indicator_matrix: String,
+    pub indicator_circuit: String,
+    pub system_report: SystemReportStrings,
+    pub operational: String,
+    pub damaged: String,
+    pub critical: String,
+    pub offline: String,
+    pub effects: String,
+    pub frost: String,
+    pub self_repair: String,
+    pub empty: String,
+    pub unavailable: String,
+    pub repair_kit: ItemStrings,
+    pub battery: ItemStrings,
+    pub ice_sample: ItemStrings,
+    pub pass: ItemStrings,
+}
+
+#[derive(Deserialize)]
+pub struct ItemStrings {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Deserialize)]
+pub struct SystemReportStrings {
+    pub title: String,
+    pub model: String,
+    pub os: String,
+    pub os_name: String,
+    pub processor: String,
+    pub charge: String,
+    pub chassis: String,
+    pub chassis_healthy: String,
+    pub chassis_damaged: String,
+    pub chassis_critical: String,
+    pub no_data: String,
+}
+
+#[derive(Deserialize)]
 pub struct RoomActionStrings {
     pub label: String,
     pub result: DialogueText,
@@ -104,6 +151,7 @@ impl Strings {
                 "settings",
                 "ship",
                 "location",
+                "inventory",
                 "ship_rooms",
                 "terminal_benchmark",
             ] {

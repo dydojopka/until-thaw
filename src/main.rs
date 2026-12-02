@@ -1,4 +1,5 @@
 mod blender_scene;
+mod inventory;
 mod locale;
 mod menu;
 mod preferences;

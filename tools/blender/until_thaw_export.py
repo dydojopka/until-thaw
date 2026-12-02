@@ -10,7 +10,7 @@ from bpy.app.handlers import persistent
 bl_info = {
     "name": "Until Thaw — экспорт сцен",
     "author": "Until Thaw",
-    "version": (1, 2, 0),
+    "version": (1, 3, 0),
     "blender": (4, 2, 0),
     "category": "Import-Export",
 }
@@ -19,6 +19,7 @@ bl_info = {
 SCENES = {
     "menu.blend": ("MenuCamera", "FireOrigin"),
     "ship.blend": ("ShipCamera", "ShipRoot"),
+    "inventory.blend": ("InventoryCamera", "InventoryRoot"),
 }
 
 
@@ -59,7 +60,7 @@ def export_scene(blend_path):
             export_cameras=True,
             export_lights=True,
             export_animations=False,
-            export_apply=is_location or source.name == "ship.blend",
+            export_apply=is_location or source.name in ("ship.blend", "inventory.blend"),
         )
         if result != {"FINISHED"} or not exported.is_file():
             raise RuntimeError(f"Blender не записал {output.name}.")

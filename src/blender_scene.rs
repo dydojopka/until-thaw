@@ -11,7 +11,7 @@ use bevy::{
     world_serialization::WorldInstanceReady,
 };
 
-use crate::{menu, render::View, ship};
+use crate::{inventory::Item, menu, render::View, ship};
 
 pub const MENU_LAYER: usize = 1;
 
@@ -20,6 +20,7 @@ pub enum Source {
     Menu,
     Ship,
     Location,
+    Inventory,
 }
 
 impl Source {
@@ -28,6 +29,7 @@ impl Source {
             Self::Menu => MENU_LAYER,
             Self::Ship => 2,
             Self::Location => 3,
+            Self::Inventory => 4,
         }
     }
 }
@@ -46,6 +48,12 @@ pub struct DoorPanel {
     pub door: String,
     pub closed: Vec3,
     pub open: Vec3,
+}
+
+#[derive(Component)]
+pub struct InspectionPivot {
+    pub item: Item,
+    pub offset: Vec3,
 }
 
 #[derive(Component)]
@@ -90,6 +98,7 @@ fn load(
     let path = match source {
         Source::Menu => "models/menu.glb".to_owned(),
         Source::Ship => "models/ship.glb".to_owned(),
+        Source::Inventory => "models/inventory.glb".to_owned(),
         Source::Location => {
             let Some(location) = location else {
                 commands.spawn((source, Scene::Unavailable));
@@ -146,6 +155,7 @@ fn prepare(
         Source::Menu => ("MenuCamera", "FireOrigin"),
         Source::Ship => ("ShipCamera", "ShipRoot"),
         Source::Location => ("PlayerCamera", "LocationRoot"),
+        Source::Inventory => ("InventoryCamera", "InventoryRoot"),
     };
     let mut overview = None;
     let mut player_camera = None;
@@ -188,6 +198,10 @@ fn prepare(
         *scene = Scene::Unavailable;
         return;
     };
+    if *source == Source::Inventory && !prepare_inspection(&mut commands, &nodes, anchor) {
+        *scene = Scene::Unavailable;
+        return;
+    }
     if matches!(*source, Source::Menu) {
         commands.run_system_cached_with(
             menu::prepare,
@@ -200,7 +214,7 @@ fn prepare(
         );
     }
     let interior = player_camera
-        .filter(|_| *source != Source::Menu)
+        .filter(|_| matches!(*source, Source::Ship | Source::Location))
         .and_then(|(camera, projection)| build_interior(&nodes, anchor, camera, projection));
     if interior.is_some() {
         prepare_doors(&mut commands, &nodes, anchor, event.entity);
@@ -209,6 +223,36 @@ fn prepare(
         overview,
         interior: interior.map(Box::new),
     };
+}
+
+fn prepare_inspection(commands: &mut Commands, nodes: &SceneNodes, anchor: Entity) -> bool {
+    let Ok(origin) = nodes.transforms.compute_global_transform(anchor) else {
+        return false;
+    };
+    let mut found = 0;
+    for entity in nodes.children.iter_descendants(anchor) {
+        let Ok(name) = nodes.names.get(entity) else {
+            continue;
+        };
+        let Some(item) = Item::ALL
+            .into_iter()
+            .find(|item| item.pivot_name() == name.as_str())
+        else {
+            continue;
+        };
+        let Ok(global) = nodes.transforms.compute_global_transform(entity) else {
+            continue;
+        };
+        commands.entity(entity).insert((
+            InspectionPivot {
+                item,
+                offset: global.translation() - origin.translation(),
+            },
+            Visibility::Hidden,
+        ));
+        found += 1;
+    }
+    found == Item::ALL.len()
 }
 
 fn build_interior(

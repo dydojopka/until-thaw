@@ -102,6 +102,10 @@ impl Movement {
             .map_or(self.player, |transition| transition.target)
     }
 
+    pub fn cell(&self) -> IVec2 {
+        self.player.cell()
+    }
+
     pub fn advance(&mut self, interior: &Interior, delta: Duration) -> Option<Transform> {
         let mut pose = None;
         if let Some(transition) = &mut self.transition {

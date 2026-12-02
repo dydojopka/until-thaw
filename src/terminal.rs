@@ -1,7 +1,9 @@
 pub mod benchmark;
 mod dialog;
+mod inventory_screen;
 mod menu;
 mod minimap;
+mod robot_integrity;
 mod settings_screen;
 mod ship_screen;
 mod theme;
@@ -16,12 +18,15 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifier
 use ratatui::{DefaultTerminal, Frame, layout::Rect, style::Color};
 
 use crate::{
+    inventory::Item,
     locale::Strings,
     preferences::Preferences,
     render::{self, Renderer, View},
     scene::Settings,
     ship::Action,
 };
+
+use inventory_screen::InventoryScreen;
 
 use dialog::RoomDialog;
 
@@ -67,16 +72,18 @@ enum Screen {
     Ship,
     ShipPreview,
     Location,
+    Inventory,
 }
 
 impl Screen {
-    fn view(self) -> View {
+    fn view(self, item: Option<Item>) -> View {
         match self {
             Self::Menu | Self::Settings => View::Menu,
             Self::Stage => View::Stage,
             Self::Ship => View::Ship,
             Self::ShipPreview => View::ShipPreview,
             Self::Location => View::Location,
+            Self::Inventory => View::Inventory(item),
         }
     }
 }
@@ -99,6 +106,7 @@ fn display_loop(
         View::Ship => Screen::Ship,
         View::ShipPreview => Screen::ShipPreview,
         View::Location => Screen::Location,
+        View::Inventory(_) => Screen::Inventory,
     };
     let mut selection = menu::Selection::Ship;
     let mut settings = Settings::default();
@@ -120,6 +128,8 @@ fn display_loop(
     let mut rate = FrameRate::new(deadline);
     let mut pixels = None;
     let mut room_dialog: Option<RoomDialog<'_>> = None;
+    let mut inventory = InventoryScreen::default();
+    let mut inventory_return = screen;
 
     loop {
         if event::poll(deadline.saturating_duration_since(Instant::now()))? {
@@ -127,12 +137,29 @@ fn display_loop(
                 && key.kind == KeyEventKind::Press
             {
                 let back_to_menu = key.code == KeyCode::Esc
-                    && screen != Screen::Menu
+                    && !matches!(screen, Screen::Menu | Screen::Inventory)
                     && initial_view == View::Menu;
-                if is_exit_key(key) && !back_to_menu {
+                let close_inventory = screen == Screen::Inventory && key.code == KeyCode::Esc;
+                if is_exit_key(key) && !back_to_menu && !close_inventory {
                     return Ok(());
                 }
+                let previous_view = screen.view(inventory.item(renderer.inventory()));
                 let next_screen = match (screen, key.code) {
+                    (Screen::Ship | Screen::Location, KeyCode::Tab)
+                        if renderer.inventory().is_some() =>
+                    {
+                        inventory_return = screen;
+                        Some(Screen::Inventory)
+                    }
+                    (Screen::Inventory, KeyCode::Esc | KeyCode::Tab) => Some(inventory_return),
+                    (Screen::Inventory, KeyCode::Enter) => {
+                        renderer.use_battery(inventory.selected_slot());
+                        None
+                    }
+                    (Screen::Inventory, code) => {
+                        inventory.handle_key(code);
+                        None
+                    }
                     (_, KeyCode::Esc) if back_to_menu => Some(Screen::Menu),
                     (Screen::Menu, KeyCode::Up) => {
                         selection = selection.previous();
@@ -143,7 +170,10 @@ fn display_loop(
                         None
                     }
                     (Screen::Menu, KeyCode::Enter) => match selection {
-                        menu::Selection::Ship => Some(Screen::Ship),
+                        menu::Selection::Ship => {
+                            inventory = InventoryScreen::default();
+                            Some(Screen::Ship)
+                        }
                         menu::Selection::Stage => Some(Screen::Stage),
                         menu::Selection::Settings => Some(Screen::Settings),
                         menu::Selection::Exit => return Ok(()),
@@ -200,18 +230,20 @@ fn display_loop(
                     }
                     _ => None,
                 };
-                if let Some(next) = next_screen {
-                    if screen.view() != next.view() {
-                        renderer.set_view(next.view());
-                        deadline = Instant::now();
-                        last_tick = None;
-                        last_readback = deadline;
-                        rate = FrameRate::new(deadline);
-                        pixels = None;
+                let next = next_screen.unwrap_or(screen);
+                let next_view = next.view(inventory.item(renderer.inventory()));
+                if previous_view != next_view {
+                    renderer.set_view(next_view);
+                    deadline = Instant::now();
+                    last_tick = None;
+                    last_readback = deadline;
+                    rate = FrameRate::new(deadline);
+                    pixels = None;
+                    if screen != Screen::Inventory && next != Screen::Inventory {
                         room_dialog = None;
                     }
-                    screen = next;
                 }
+                screen = next;
             }
             continue;
         }
@@ -224,6 +256,9 @@ fn display_loop(
             let delta = last_tick
                 .replace(now)
                 .map_or(Duration::ZERO, |tick| now - tick);
+            if screen == Screen::Inventory {
+                inventory.advance(delta);
+            }
             if let Some(frame) = renderer.update(settings, delta) {
                 last_readback = Instant::now();
                 pixels = Some(frame);
@@ -236,8 +271,10 @@ fn display_loop(
                     delta,
                 );
             }
+            let view = screen.view(inventory.item(renderer.inventory()));
             if now.saturating_duration_since(last_readback) >= FRAME_TIMEOUT
-                && !(screen.view() != View::Stage && renderer.scene_unavailable())
+                && !matches!(view, View::Inventory(None))
+                && !(view != View::Stage && renderer.scene_unavailable())
             {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
@@ -281,12 +318,24 @@ fn display_loop(
                         strings,
                         preferences.ascii_fill,
                     ),
+                    Screen::Inventory => {
+                        if let Some(contents) = renderer.inventory() {
+                            inventory.draw(
+                                frame,
+                                contents,
+                                pixels.as_deref(),
+                                strings,
+                                renderer.scene_unavailable(),
+                                preferences.ascii_fill,
+                            );
+                        }
+                    }
                     Screen::Ship | Screen::ShipPreview | Screen::Location => {
                         ship_screen::draw(
                             frame,
                             pixels.as_deref(),
                             renderer,
-                            screen.view(),
+                            screen.view(None),
                             strings,
                             preferences.ascii_fill,
                         );
