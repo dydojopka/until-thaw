@@ -5,12 +5,13 @@ from tempfile import TemporaryDirectory
 
 import bpy
 from bpy.app.handlers import persistent
+from mathutils import Matrix
 
 
 bl_info = {
     "name": "Until Thaw — экспорт сцен",
     "author": "Until Thaw",
-    "version": (1, 3, 0),
+    "version": (1, 4, 0),
     "blender": (4, 2, 0),
     "category": "Import-Export",
 }
@@ -49,23 +50,57 @@ def export_scene(blend_path):
         raise ValueError(f"В сцене нужен объект {anchor_name}.")
 
     output = root / output_directory / source.with_suffix(".glb").name
+    write_glb(output, apply=is_location or source.name in ("ship.blend", "inventory.blend"))
+    if is_location and source.name == "sample-disks.blend":
+        export_disk(scene, root / "assets/models/sample-disk.glb")
+    return output
+
+
+def write_glb(output, *, apply, include_shot=True):
     output.parent.mkdir(parents=True, exist_ok=True)
     # Меняем готовый файл целиком после успешного экспорта.
-    with TemporaryDirectory(dir=output.parent, prefix=f".{source.stem}-export-") as directory:
+    with TemporaryDirectory(dir=output.parent, prefix=f".{output.stem}-export-") as directory:
         exported = Path(directory) / output.name
         result = bpy.ops.export_scene.gltf(
             filepath=str(exported),
             export_format="GLB",
             use_active_scene=True,
-            export_cameras=True,
-            export_lights=True,
+            export_cameras=include_shot,
+            export_lights=include_shot,
             export_animations=False,
-            export_apply=is_location or source.name in ("ship.blend", "inventory.blend"),
+            export_apply=apply,
         )
         if result != {"FINISHED"} or not exported.is_file():
             raise RuntimeError(f"Blender не записал {output.name}.")
         exported.replace(output)
-    return output
+
+
+def export_disk(scene, output):
+    archive = scene.objects.get("Item_SampleDisk_Archive")
+    if archive is None:
+        raise ValueError("В сцене нужен объект Item_SampleDisk_Archive.")
+    # Отдельный ресурс использует локальные координаты диска без витрины и считывателя.
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    to_disk = archive.evaluated_get(depsgraph).matrix_world.inverted()
+    parts = [(obj, to_disk @ obj.evaluated_get(depsgraph).matrix_world)
+             for obj in archive.children_recursive]
+    window = bpy.context.window
+    model = bpy.data.scenes.new("Sample Disk Export")
+    copies = {archive: None}
+    try:
+        for obj, transform in parts:
+            copy = obj.copy()
+            model.collection.objects.link(copy)
+            copies[obj] = copy
+            copy.animation_data_clear()
+            copy.parent = copies[obj.parent]
+            copy.matrix_parent_inverse = Matrix.Identity(4)
+            copy.matrix_world = transform
+        window.scene = model
+        write_glb(output, apply=True, include_shot=False)
+    finally:
+        window.scene = scene
+        bpy.data.batch_remove(ids=[model, *(copy for copy in copies.values() if copy is not None)])
 
 
 @persistent
