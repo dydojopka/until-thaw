@@ -10,7 +10,7 @@ use ratatui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::locale::{RoomActionStrings, RoomStrings};
+use crate::locale::RoomStrings;
 
 use super::{minimap, theme};
 
@@ -82,10 +82,6 @@ impl<'a> RoomDialog<'a> {
         }
     }
 
-    fn choices(&self) -> &'a [RoomActionStrings] {
-        &self.room.actions[..self.room.actions.len().min(MAX_CHOICES)]
-    }
-
     pub(super) fn handle_key(&mut self, key: KeyCode) {
         match key {
             KeyCode::Char(' ') | KeyCode::Enter => {
@@ -97,10 +93,9 @@ impl<'a> RoomDialog<'a> {
                     }
                 }
             }
-            KeyCode::Char(digit @ '1'..='9') if self.playback.is_none() => {
-                self.playback = self
-                    .choices()
-                    .get(digit as usize - '1' as usize)
+            _ if self.playback.is_none() => {
+                self.playback = choice_index(key)
+                    .and_then(|index| self.room.actions.get(index))
                     .and_then(|choice| Playback::start(choice.result.pages()));
             }
             _ => {}
@@ -108,53 +103,89 @@ impl<'a> RoomDialog<'a> {
     }
 
     pub(super) fn draw(&self, frame: &mut Frame) {
-        let choices = self.choices();
-        if choices.is_empty() && self.playback.is_none() {
+        let options: Vec<_> = self
+            .room
+            .actions
+            .iter()
+            .take(MAX_CHOICES)
+            .map(|action| action.label.as_str())
+            .collect();
+        if options.is_empty() && self.playback.is_none() {
             return;
         }
-
-        let area = frame.area();
-        let margin = (area.width / 10).max(minimap::PANEL_WIDTH + 2);
-        let width = area.width.saturating_sub(2 * margin).min(144);
-        let height = (choices.len().max(2) as u16 + 6).min(area.height.saturating_sub(1));
-        let panel = Rect::new(
-            area.x + (area.width - width) / 2,
-            area.bottom().saturating_sub(height + 1),
-            width,
-            height,
-        );
-        let mut border = Block::bordered()
-            .border_style(theme::BORDER)
-            .title(Line::styled(self.room.name.as_str(), theme::ACCENT))
-            .padding(Padding::new(2, 2, 1, 1));
-        let text = if let Some(playback) = &self.playback {
-            let (visible, complete) = playback.visible();
-            if complete {
-                border = border.title_bottom(Line::styled(" ▾ ", theme::HIGHLIGHT).centered());
+        let (text, complete) = match &self.playback {
+            Some(playback) => {
+                let (visible, complete) = playback.visible();
+                (Text::raw(visible), complete)
             }
-            Text::raw(visible)
-        } else {
-            let key_style = Style::new()
-                .fg(theme::HIGHLIGHT)
-                .bg(theme::SELECTION)
-                .bold();
-            Text::from_iter(choices.iter().enumerate().map(|(index, action)| {
-                Line::from_iter([
-                    Span::styled(format!("[{}]", index + 1), key_style),
-                    Span::raw("  "),
-                    Span::styled(action.label.as_str(), theme::HIGHLIGHT),
-                ])
-            }))
+            None => (choice_lines(&options), false),
         };
-        frame.render_widget(Clear, panel);
-        frame.render_widget(
-            Paragraph::new(text)
-                .wrap(Wrap { trim: true })
-                .block(border)
-                .style(Style::new().fg(theme::TEXT).bg(theme::PANEL)),
-            panel,
+        draw_panel(
+            frame,
+            &self.room.name,
+            text,
+            options.len().max(2) as u16 + 6,
+            complete,
         );
     }
+}
+
+pub(super) fn choice_index(key: KeyCode) -> Option<usize> {
+    match key {
+        KeyCode::Char(digit @ '1'..='9') => Some(digit as usize - '1' as usize),
+        _ => None,
+    }
+}
+
+pub(super) fn draw_choices(frame: &mut Frame, name: &str, options: &[&str], empty: &str) {
+    let text = if options.is_empty() {
+        Text::raw(empty)
+    } else {
+        choice_lines(options)
+    };
+    draw_panel(frame, name, text, options.len().max(1) as u16 + 4, false);
+}
+
+fn choice_lines<'a>(choices: &[&'a str]) -> Text<'a> {
+    let key_style = Style::new()
+        .fg(theme::HIGHLIGHT)
+        .bg(theme::SELECTION)
+        .bold();
+    Text::from_iter(choices.iter().enumerate().map(|(index, action)| {
+        Line::from_iter([
+            Span::styled(format!("[{}]", index + 1), key_style),
+            Span::raw("  "),
+            Span::styled(*action, theme::HIGHLIGHT),
+        ])
+    }))
+}
+
+fn draw_panel(frame: &mut Frame, name: &str, text: Text<'_>, height: u16, complete: bool) {
+    let area = frame.area();
+    let margin = (area.width / 10).max(minimap::PANEL_WIDTH + 2);
+    let width = area.width.saturating_sub(2 * margin).min(144);
+    let height = height.min(area.height.saturating_sub(1));
+    let panel = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.bottom().saturating_sub(height + 1),
+        width,
+        height,
+    );
+    let mut border = Block::bordered()
+        .border_style(theme::BORDER)
+        .title(Line::styled(name, theme::ACCENT))
+        .padding(Padding::new(2, 2, 1, 1));
+    if complete {
+        border = border.title_bottom(Line::styled(" ▾ ", theme::HIGHLIGHT).centered());
+    }
+    frame.render_widget(Clear, panel);
+    frame.render_widget(
+        Paragraph::new(text)
+            .wrap(Wrap { trim: true })
+            .block(border)
+            .style(Style::new().fg(theme::TEXT).bg(theme::PANEL)),
+        panel,
+    );
 }
 
 #[cfg(test)]

@@ -40,7 +40,6 @@ unavailable = "Не удалось открыть локацию. Проверь
 
 [inventory]
 title = "Инвентарь"
-inspection = "Осмотр"
 integrity = "Целостность"
 indicator_relay = "Реле самопроверки"
 indicator_handshake = "Запрос и ответ"
@@ -59,19 +58,122 @@ repair_kit = { name = "Ремкомплект", description = "Набор дет
 battery = { name = "Батарея", description = "Сменный элемент питания. Полностью восстанавливает заряд аккумулятора робота." }
 ice_sample = { name = "Образец льда", description = "Проба для анализа на борту. Корпус поддерживает температуру образца." }
 pass = { name = "Пропуск", description = "Карта доступа к служебным отсекам корабля." }
+sample_disk = { name = "Диск с данными образцов", description = "Магнитный накопитель для считывателя серверной стойки." }
 
 [inventory.system_report]
 title = "Сводка ОС"
 model = "R-01"
 os = "ОС"
 os_name = "Иней"
-processor = "Процессор"
+processor = "Ядра процессора"
 charge = "Заряд"
+shutdown = "Отключение"
 chassis = "Корпус"
 chassis_healthy = "Цел"
 chassis_damaged = "Деформация"
 chassis_critical = "Пробой"
 no_data = "Нет данных"
+
+[inventory.system_report.console]
+title = "System Log"
+info_tag = "[INFO]"
+warning_tag = "[WARNING]"
+error_tag = "[ERROR]"
+info = [
+    "hwmon: sample stored",
+    "watchdog: poll complete",
+    "telemetry: snapshot saved",
+    "hwmon: temp sample read",
+    "pstore: record flushed",
+    "bmc: sensor scan done",
+    "telemetry: ring synced",
+    "hwmon: power sample read",
+]
+warning = [
+    "clocksource: unstable",
+    "mce: corrected error",
+    "watchdog: read timeout",
+    "mce: CMCI storm",
+    "tsc: sync check failed",
+    "thermal: throttling",
+    "sched: tick delayed",
+    "smp: late CPU response",
+]
+error = [
+    "watchdog: soft lockup",
+    "mce: uncorrected error",
+    "rcu: CPU stall",
+    "watchdog: hard lockup",
+    "mce: context corrupt",
+    "smp: IPI timeout",
+    "clockevents: timer lost",
+    "smp: CPU failed to stop",
+]
+offline = "bmc: CPU heartbeat lost"
+offline_variants = [
+    "bmc: CPU domain offline",
+    "bmc: host watchdog fired",
+    "bmc: CPU link down",
+    "bmc: no POST response",
+    "bmc: CPU boot timeout",
+    "bmc: CPU reset failed",
+    "bmc: host unresponsive",
+]
+
+[rack]
+name = "Серверная стойка"
+remove = "Вытащить диск"
+no_disks = "В инвентаре нет дисков."
+
+[computer]
+name = "Компьютер"
+shell = "Оболочка"
+shell_prompt = "{user}@{host}:{directory}$ "
+session = "comms"
+unknown_command = "{command}: команда не найдена"
+usage = "Использование: {command}"
+incomplete_command = "Незавершённая кавычка или обратная косая черта в конце строки."
+missing_directory = "ls: каталог «{path}» не найден"
+disk_present = "подключена"
+disk_absent = "отсутствует"
+
+[computer.commands]
+help = "показать справку по командам оболочки"
+ls = "показать программы в /bin"
+pwd = "показать текущий каталог"
+whoami = "показать имя пользователя"
+hostname = "показать имя узла"
+echo = "вывести текст"
+history = "показать историю команд вкладки"
+clear = "очистить экран вкладки"
+
+[computer.system]
+name = "Система"
+output = """
+Иней 0.4.2  comms  x86_64
+
+Корневая ФС        /dev/mmcblk0p1  ro
+Учётная запись     ops
+Служба связи       запущена"""
+
+[computer.link]
+name = "Связь"
+output = """
+1: radio0: <NO-CARRIER>  state DOWN
+   Несущая отсутствует
+   Очередь передачи пуста"""
+
+[computer.archive]
+name = "Архив"
+output = """
+УСТРОЙСТВО      ТИП       СОСТОЯНИЕ
+/dev/mmcblk0   диск      только чтение
+/dev/rack0     кассета   {disk}"""
+
+[storage]
+title = "Склад"
+open = "Открыть"
+no_space = "В инвентаре нет места"
 
 [ship_rooms.Corridor]
 name = "Коридор"
@@ -89,13 +191,6 @@ actions = [
     { label = "Осмотреть шкафы скафандров", result = "По обе стороны прохода стоят шкафы с креплениями для скафандров." },
 ]
 
-[ship_rooms.Storage]
-name = "Склад"
-actions = [
-    { label = "Осмотреть контейнеры", result = "На стеллаже стоят герметичные кейсы для образцов. На крышках есть места для бирок." },
-    { label = "Осмотреть стеллаж", result = "Полки оборудованы фиксаторами, которые удерживают груз при посадке." },
-]
-
 [ship_rooms.RobotWorkshop]
 name = "Мастерская робота"
 actions = [
@@ -105,10 +200,6 @@ actions = [
 
 [ship_rooms.Communications]
 name = "Комната связи"
-actions = [
-    { label = "Осмотреть терминал связи", result = "На пульте связи есть экран и отдельный ряд клавиш для передачи сообщений." },
-    { label = "Осмотреть анализатор образцов", result = "Под экраном анализатора находится выдвижной лоток для образцов." },
-]
 
 [ship_rooms.Galley]
 name = "Камбуз"

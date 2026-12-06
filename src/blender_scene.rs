@@ -8,7 +8,7 @@ use bevy::{
     image::ImageSamplerDescriptor,
     prelude::*,
     transform::helper::TransformHelper,
-    world_serialization::WorldInstanceReady,
+    world_serialization::{WorldAsset, WorldInstanceReady},
 };
 
 use crate::{inventory::Item, menu, render::View, ship};
@@ -41,6 +41,38 @@ pub struct Shot {
     pub camera: Transform,
     pub projection: PerspectiveProjection,
 }
+
+#[derive(Component)]
+pub struct RackScene {
+    pub disk: Entity,
+    pub approach: Vec3,
+}
+
+#[derive(Component, Default)]
+pub struct EquipmentShots {
+    rack: Option<Shot>,
+    computer: Option<Shot>,
+}
+
+impl EquipmentShots {
+    pub fn get(&self, equipment: ship::Equipment) -> Option<&Shot> {
+        match equipment {
+            ship::Equipment::Rack => self.rack.as_ref(),
+            ship::Equipment::Computer => self.computer.as_ref(),
+        }
+    }
+}
+
+#[derive(Component)]
+pub struct StorageScene {
+    pub lid: Entity,
+    pub lid_closed: Quat,
+    pub lid_open: Quat,
+    pub fov: f32,
+}
+
+#[derive(Component)]
+pub struct DiskModelReady;
 
 #[derive(Component)]
 pub struct DoorPanel {
@@ -107,16 +139,23 @@ fn load(
             format!("models/locations/{}.glb", location.0)
         }
     };
-    let handle = server
+    let handle = load_model(&server, path);
+    commands
+        .spawn((source, Scene::Loading, WorldAssetRoot(handle)))
+        .observe(prepare);
+}
+
+fn load_model(
+    server: &AssetServer,
+    path: impl Into<bevy::asset::AssetPath<'static>>,
+) -> Handle<WorldAsset> {
+    server
         .load_builder()
         .with_settings(|settings: &mut GltfLoaderSettings| {
             settings.default_sampler = Some(ImageSamplerDescriptor::nearest());
             settings.override_sampler = true;
         })
-        .load(GltfAssetLabel::Scene(0).from_asset(path));
-    commands
-        .spawn((source, Scene::Loading, WorldAssetRoot(handle)))
-        .observe(prepare);
+        .load(GltfAssetLabel::Scene(0).from_asset(path))
 }
 
 fn check_load(server: Res<AssetServer>, mut roots: Query<(&WorldAssetRoot, &mut Scene)>) {
@@ -145,6 +184,7 @@ fn prepare(
     event: On<WorldInstanceReady>,
     mut commands: Commands,
     nodes: SceneNodes,
+    server: Res<AssetServer>,
     mut cameras: Query<(&mut Camera, &Projection)>,
     mut scenes: Query<(&Source, &mut Scene)>,
 ) {
@@ -160,6 +200,11 @@ fn prepare(
     let mut overview = None;
     let mut player_camera = None;
     let mut anchor = None;
+    let mut equipment_shots = EquipmentShots::default();
+    let mut disk_seat = None;
+    let mut storage_lid = None;
+    let mut storage_lid_open = None;
+    let mut storage_fov = None;
     for entity in nodes.children.iter_descendants(event.entity) {
         commands
             .entity(entity)
@@ -171,6 +216,22 @@ fn prepare(
             .unwrap_or_default();
         if name == anchor_name {
             anchor = Some(entity);
+        }
+        if *source == Source::Ship {
+            match name {
+                "CassetteInsert" => disk_seat = Some(entity),
+                "CargoChestLid" => {
+                    storage_lid = nodes
+                        .locals
+                        .get(entity)
+                        .ok()
+                        .map(|pose| (entity, pose.rotation));
+                }
+                "CargoChestLidOpen" => {
+                    storage_lid_open = nodes.locals.get(entity).ok().map(|pose| pose.rotation);
+                }
+                _ => {}
+            }
         }
         if let Ok((mut camera, projection)) = cameras.get_mut(entity) {
             // Камеры из GLB задают ракурс камеры с выводом в текстуру.
@@ -190,6 +251,23 @@ fn prepare(
                 if name == "PlayerCamera" {
                     player_camera = Some((global, projection.clone()));
                 }
+                if *source == Source::Ship {
+                    let shot = match name {
+                        "CassetteDetailCamera" => Some(&mut equipment_shots.rack),
+                        "CommunicationsComputerCamera" => Some(&mut equipment_shots.computer),
+                        "RoomView_Storage" => {
+                            storage_fov = Some(projection.fov);
+                            None
+                        }
+                        _ => None,
+                    };
+                    if let Some(shot) = shot {
+                        *shot = Some(Shot {
+                            camera: global.compute_transform(),
+                            projection: projection.clone(),
+                        });
+                    }
+                }
             }
         }
     }
@@ -198,7 +276,7 @@ fn prepare(
         *scene = Scene::Unavailable;
         return;
     };
-    if *source == Source::Inventory && !prepare_inspection(&mut commands, &nodes, anchor) {
+    if *source == Source::Inventory && !prepare_inspection(&mut commands, &nodes, &server, anchor) {
         *scene = Scene::Unavailable;
         return;
     }
@@ -219,13 +297,83 @@ fn prepare(
     if interior.is_some() {
         prepare_doors(&mut commands, &nodes, anchor, event.entity);
     }
+    if let (Some((lid, lid_closed)), Some(lid_open), Some(fov)) =
+        (storage_lid, storage_lid_open, storage_fov)
+    {
+        commands.entity(event.entity).insert(StorageScene {
+            lid,
+            lid_closed,
+            lid_open,
+            fov,
+        });
+    }
+    if let (Some(_), Some(seat)) = (equipment_shots.rack.as_ref(), disk_seat)
+        && let Some(approach) = nodes
+            .children
+            .get(seat)
+            .ok()
+            .into_iter()
+            .flatten()
+            .find_map(|entity| {
+                (nodes.names.get(*entity).ok()?.as_str() == "CassetteApproach")
+                    .then(|| nodes.locals.get(*entity).ok().map(|pose| pose.translation))
+                    .flatten()
+            })
+    {
+        let disk = spawn_disk(&mut commands, &server, *source, seat, Visibility::Hidden);
+        commands
+            .entity(event.entity)
+            .insert(RackScene { disk, approach });
+    }
+    if *source == Source::Ship {
+        commands.entity(event.entity).insert(equipment_shots);
+    }
     *scene = Scene::Ready {
         overview,
         interior: interior.map(Box::new),
     };
 }
 
-fn prepare_inspection(commands: &mut Commands, nodes: &SceneNodes, anchor: Entity) -> bool {
+fn spawn_disk(
+    commands: &mut Commands,
+    server: &AssetServer,
+    source: Source,
+    parent: Entity,
+    visibility: Visibility,
+) -> Entity {
+    commands
+        .spawn((
+            Name::new("SampleDisk"),
+            ChildOf(parent),
+            RenderLayers::layer(source.layer()),
+            Transform::IDENTITY,
+            visibility,
+            WorldAssetRoot(load_model(server, "models/sample-disk.glb")),
+        ))
+        .observe(prepare_disk)
+        .id()
+}
+
+fn prepare_disk(
+    event: On<WorldInstanceReady>,
+    mut commands: Commands,
+    layers: Query<&RenderLayers>,
+    children: Query<&Children>,
+) {
+    if let Ok(layer) = layers.get(event.entity) {
+        for entity in children.iter_descendants(event.entity) {
+            commands.entity(entity).insert(layer.clone());
+        }
+        commands.entity(event.entity).insert(DiskModelReady);
+    }
+}
+
+fn prepare_inspection(
+    commands: &mut Commands,
+    nodes: &SceneNodes,
+    server: &AssetServer,
+    anchor: Entity,
+) -> bool {
     let Ok(origin) = nodes.transforms.compute_global_transform(anchor) else {
         return false;
     };
@@ -250,6 +398,15 @@ fn prepare_inspection(commands: &mut Commands, nodes: &SceneNodes, anchor: Entit
             },
             Visibility::Hidden,
         ));
+        if item == Item::SampleDisk {
+            spawn_disk(
+                commands,
+                server,
+                Source::Inventory,
+                entity,
+                Visibility::Inherited,
+            );
+        }
         found += 1;
     }
     found == Item::ALL.len()

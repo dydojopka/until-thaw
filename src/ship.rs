@@ -2,20 +2,41 @@ use std::{collections::HashMap, f32::consts::FRAC_PI_2, time::Duration};
 
 use bevy::prelude::*;
 
+pub const COMMUNICATIONS_ROOM: &str = "Communications";
+
 const CELL_SIZE: f32 = 2.4;
 const MARKER_TOLERANCE: f32 = 0.05;
 const STEP_DURATION: Duration = Duration::from_millis(280);
 const TURN_DURATION: Duration = Duration::from_millis(180);
 const DOOR_DURATION: Duration = Duration::from_millis(180);
+const LOOK_STEP_DEGREES: f32 = 15.0;
+const LOOK_SPEED_DEGREES: f32 = 150.0;
+const LOOK_LIMIT_DEGREES: Vec2 = Vec2::new(45.0, 30.0);
 // В координатах палубы вторая компонента клетки соответствует оси Z Bevy.
 const DIRECTIONS: [IVec2; 4] = [IVec2::NEG_Y, IVec2::X, IVec2::Y, IVec2::NEG_X];
 
+#[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Forward,
     Backward,
     TurnLeft,
     TurnRight,
     Interact,
+    Look(LookDirection),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Equipment {
+    Rack,
+    Computer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookDirection {
+    Up,
+    Down,
+    Left,
+    Right,
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +78,8 @@ pub struct Movement {
     transition: Option<Transition>,
     pending: Option<Action>,
     room_return: Option<(Player, usize)>,
+    look_degrees: Vec2,
+    look_target_degrees: Vec2,
 }
 
 impl Movement {
@@ -66,17 +89,37 @@ impl Movement {
             transition: None,
             pending: None,
             room_return: None,
+            look_degrees: Vec2::ZERO,
+            look_target_degrees: Vec2::ZERO,
         }
     }
 
     pub fn request(&mut self, action: Action) {
-        if !self
+        if self
             .transition
             .as_ref()
             .is_some_and(|phase| phase.door.is_some())
         {
+            return;
+        }
+        if let Action::Look(direction) = action {
+            let offset = match direction {
+                LookDirection::Up => Vec2::Y,
+                LookDirection::Down => Vec2::NEG_Y,
+                LookDirection::Left => Vec2::X,
+                LookDirection::Right => Vec2::NEG_X,
+            };
+            self.look_target_degrees = (self.look_target_degrees + offset * LOOK_STEP_DEGREES)
+                .clamp(-LOOK_LIMIT_DEGREES, LOOK_LIMIT_DEGREES);
+            self.pending = None;
+        } else {
             self.pending = Some(action);
         }
+    }
+
+    pub fn hold_position(&mut self) {
+        self.pending = None;
+        self.look_target_degrees = Vec2::ZERO;
     }
 
     pub fn fixed_room<'a>(&self, interior: &'a Interior) -> Option<&'a str> {
@@ -85,6 +128,15 @@ impl Movement {
         }
         let cell = &interior.cells[&self.player.cell];
         cell.view.map(|_| cell.room.as_str())
+    }
+
+    pub fn room_view_weight(&self, interior: &Interior, room: &str) -> f32 {
+        let weight =
+            |player: Player| f32::from(u8::from(interior.cells[&player.cell].room == room));
+        let from = weight(self.player);
+        self.transition.as_ref().map_or(from, |transition| {
+            from.lerp(weight(transition.target), ease(transition.progress()))
+        })
     }
 
     pub fn door_animation<'a>(&self, interior: &'a Interior) -> Option<(&'a str, f32)> {
@@ -100,10 +152,6 @@ impl Movement {
             .as_ref()
             .filter(|transition| transition.progress() >= 0.5)
             .map_or(self.player, |transition| transition.target)
-    }
-
-    pub fn cell(&self) -> IVec2 {
-        self.player.cell()
     }
 
     pub fn advance(&mut self, interior: &Interior, delta: Duration) -> Option<Transform> {
@@ -127,6 +175,7 @@ impl Movement {
         if self.transition.is_none()
             && let Some(action) = self.pending.take()
         {
+            self.look_target_degrees = Vec2::ZERO;
             match action {
                 Action::Interact => {
                     let passage = self
@@ -168,11 +217,28 @@ impl Movement {
                 }
             }
         }
-        pose
+
+        let look = self.look_degrees.move_towards(
+            self.look_target_degrees,
+            LOOK_SPEED_DEGREES * delta.as_secs_f32(),
+        );
+        if pose.is_none() && look == self.look_degrees {
+            return None;
+        }
+        self.look_degrees = look;
+        let mut pose = pose.unwrap_or_else(|| interior.camera(self.player));
+        if look != Vec2::ZERO {
+            // Поворот идёт вокруг вертикали локации, наклон — вокруг правой оси камеры.
+            let up = interior.root.rotation * Vec3::Y;
+            pose.rotation = Quat::from_axis_angle(up, look.x.to_radians())
+                * pose.rotation
+                * Quat::from_rotation_x(look.y.to_radians());
+        }
+        Some(pose)
     }
 }
 
-fn ease(progress: f32) -> f32 {
+pub(crate) fn ease(progress: f32) -> f32 {
     progress * progress * (3.0 - 2.0 * progress)
 }
 
@@ -281,7 +347,7 @@ impl Interior {
                 }
                 player.cell = destination;
             }
-            Action::Interact => return None,
+            Action::Interact | Action::Look(_) => return None,
         }
         Some(player)
     }
@@ -416,6 +482,7 @@ mod tests {
         );
         assert_eq!(movement.door_animation(&interior), Some(("Storage", 1.0)));
         assert!(movement.fixed_room(&interior).is_none());
+        assert_eq!(movement.room_view_weight(&interior, "Storage"), 0.0);
 
         let arrival = movement
             .advance(&interior, STEP_DURATION)
@@ -424,6 +491,7 @@ mod tests {
         movement.advance(&interior, DOOR_DURATION);
         assert!(movement.door_animation(&interior).is_none());
         assert_eq!(movement.fixed_room(&interior), Some("Storage"));
+        assert_eq!(movement.room_view_weight(&interior, "Storage"), 1.0);
         movement.request(Action::TurnRight);
         assert!(movement.advance(&interior, Duration::ZERO).is_none());
         movement.request(Action::Interact);
@@ -432,6 +500,7 @@ mod tests {
             .advance(&interior, DOOR_DURATION + STEP_DURATION / 2)
             .ok_or("return step")?;
         assert!((0.0..arrival.translation.x).contains(&halfway_back.translation.x));
+        assert!((movement.room_view_weight(&interior, "Storage") - 0.5).abs() < 1e-5);
         assert!(halfway_back.forward().abs_diff_eq(*arrival.forward(), 1e-5));
         let back = movement
             .advance(&interior, DOOR_DURATION + STEP_DURATION / 2)
@@ -539,6 +608,94 @@ mod tests {
             .ok_or("turn did not finish")?;
         assert!(completed.forward().abs_diff_eq(Vec3::NEG_X, 1e-5));
         assert!(movement.advance(&interior, TURN_DURATION).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn look_is_smooth_and_bounded_without_moving_the_player() -> Result<(), &'static str> {
+        let interior = test_interior()?;
+        let start = interior.start;
+        let base = interior.camera(start);
+
+        for (direction, expected) in [
+            (LookDirection::Left, Vec3::new(-1.0, 0.0, -1.0).normalize()),
+            (LookDirection::Right, Vec3::new(1.0, 0.0, -1.0).normalize()),
+            (LookDirection::Up, Vec3::new(0.0, 0.5, -0.75_f32.sqrt())),
+            (LookDirection::Down, Vec3::new(0.0, -0.5, -0.75_f32.sqrt())),
+        ] {
+            let mut movement = Movement::new(start);
+            for _ in 0..15 {
+                movement.request(Action::Look(direction));
+            }
+            let first = movement
+                .advance(&interior, Duration::from_millis(50))
+                .ok_or("look did not start")?;
+            assert_ne!(first.rotation, base.rotation);
+            assert!(!first.forward().abs_diff_eq(expected, 1e-5));
+
+            let limit = movement
+                .advance(&interior, Duration::from_millis(300))
+                .ok_or("look did not reach the limit")?;
+            assert!(limit.forward().abs_diff_eq(expected, 1e-5));
+            assert_eq!(limit.translation, base.translation);
+            movement.request(Action::Look(direction));
+            assert!(movement.advance(&interior, STEP_DURATION).is_none());
+            assert_eq!(movement.map_position().cell(), start.cell());
+            assert_eq!(movement.map_position().direction(), start.direction());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn normal_step_recenters_the_camera_and_follows_the_original_heading()
+    -> Result<(), &'static str> {
+        let interior = test_interior()?;
+        let mut movement = Movement::new(interior.start);
+        movement.request(Action::Forward);
+        movement.request(Action::Look(LookDirection::Right));
+        let looked = movement
+            .advance(&interior, STEP_DURATION)
+            .ok_or("look did not start")?;
+        let base = interior.camera(interior.start);
+        assert_eq!(looked.translation, base.translation);
+        assert!(looked.forward().x > 0.0);
+
+        movement.request(Action::Forward);
+        movement.advance(&interior, Duration::ZERO);
+        let stepped = movement.advance(&interior, STEP_DURATION).ok_or("step")?;
+        assert_eq!(stepped.translation, base.translation - Vec3::Z * CELL_SIZE);
+        assert_eq!(stepped.rotation, base.rotation);
+        Ok(())
+    }
+
+    #[test]
+    fn look_in_a_fixed_room_uses_its_authored_camera() -> Result<(), &'static str> {
+        let interior = test_interior()?;
+        let at_door = interior
+            .apply(interior.start, Action::TurnRight)
+            .ok_or("turn")?;
+        let (room, _) = interior.passage(at_door).ok_or("room")?;
+        let mut movement = Movement::new(room);
+        for _ in 0..3 {
+            movement.request(Action::Look(LookDirection::Left));
+        }
+        movement.request(Action::Look(LookDirection::Up));
+        let looked = movement
+            .advance(&interior, Duration::from_millis(400))
+            .ok_or("look in the room")?;
+        let expected = Quat::from_rotation_y(45.0_f32.to_radians())
+            * interior.camera(room).rotation
+            * Quat::from_rotation_x(15.0_f32.to_radians());
+        assert!(looked.rotation.abs_diff_eq(expected, 1e-5));
+        assert_eq!(looked.translation, interior.camera(room).translation);
+        assert_eq!(movement.fixed_room(&interior), Some("Storage"));
+
+        movement.request(Action::Interact);
+        movement.advance(&interior, Duration::ZERO);
+        let back = movement
+            .advance(&interior, STEP_DURATION + 2 * DOOR_DURATION)
+            .ok_or("exit from the room")?;
+        assert_eq!(back, interior.camera(at_door));
         Ok(())
     }
 }

@@ -3,9 +3,11 @@ mod inventory;
 mod locale;
 mod menu;
 mod preferences;
+mod rack;
 mod render;
 mod scene;
 mod ship;
+mod storage;
 mod terminal;
 
 use std::{

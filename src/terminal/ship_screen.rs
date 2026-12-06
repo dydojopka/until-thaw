@@ -3,9 +3,11 @@ use ratatui::Frame;
 use crate::{
     locale::{RoomStrings, Strings},
     render::{Renderer, View},
+    ship::{COMMUNICATIONS_ROOM, Equipment},
+    storage,
 };
 
-use super::{draw_line, draw_pixels, minimap, theme};
+use super::{dialog, draw_line, draw_pixels, minimap, theme};
 
 pub(super) fn active_room<'a>(
     renderer: &Renderer,
@@ -13,7 +15,25 @@ pub(super) fn active_room<'a>(
 ) -> Option<&'a RoomStrings> {
     let (interior, movement) = renderer.location_view()?;
     let name = movement.fixed_room(interior)?;
+    if matches!(name, storage::ROOM_NAME | COMMUNICATIONS_ROOM) {
+        return None;
+    }
     strings.ship_rooms.get(name)
+}
+
+pub(super) fn draw_equipment(frame: &mut Frame, renderer: &Renderer, strings: &Strings) {
+    let options: Vec<_> = renderer
+        .equipment_choices()
+        .map(|equipment| match equipment {
+            Equipment::Rack => strings.rack.name.as_str(),
+            Equipment::Computer => strings.computer.name.as_str(),
+        })
+        .collect();
+    if !options.is_empty()
+        && let Some(room) = strings.ship_rooms.get(COMMUNICATIONS_ROOM)
+    {
+        dialog::draw_choices(frame, &room.name, &options, "");
+    }
 }
 
 pub(super) fn draw(
@@ -26,7 +46,7 @@ pub(super) fn draw(
 ) {
     let area = frame.area();
     let labels = &strings.ship;
-    let playing = view != View::ShipPreview;
+    let playing = matches!(view, View::Ship | View::Location);
     if let Some(pixels) = pixels {
         draw_pixels(frame, area, pixels, ascii_fill);
         if playing && let Some((interior, movement)) = renderer.location_view() {

@@ -18,6 +18,9 @@ pub struct Strings {
     pub ship: ShipStrings,
     pub location: LocationStrings,
     pub inventory: InventoryStrings,
+    pub rack: RackStrings,
+    pub computer: ComputerStrings,
+    pub storage: StorageStrings,
     pub ship_rooms: HashMap<String, RoomStrings>,
     pub terminal_benchmark: TerminalBenchmarkStrings,
 }
@@ -66,7 +69,6 @@ pub struct LocationStrings {
 #[derive(Deserialize)]
 pub struct InventoryStrings {
     pub title: String,
-    pub inspection: String,
     pub integrity: String,
     pub indicator_relay: String,
     pub indicator_handshake: String,
@@ -86,6 +88,57 @@ pub struct InventoryStrings {
     pub battery: ItemStrings,
     pub ice_sample: ItemStrings,
     pub pass: ItemStrings,
+    pub sample_disk: ItemStrings,
+}
+
+#[derive(Deserialize)]
+pub struct RackStrings {
+    pub name: String,
+    pub remove: String,
+    pub no_disks: String,
+}
+
+#[derive(Deserialize)]
+pub struct ComputerStrings {
+    pub name: String,
+    pub shell: String,
+    pub shell_prompt: String,
+    pub session: String,
+    pub unknown_command: String,
+    pub usage: String,
+    pub incomplete_command: String,
+    pub missing_directory: String,
+    pub commands: ComputerCommandStrings,
+    pub disk_present: String,
+    pub disk_absent: String,
+    pub system: ComputerProgramStrings,
+    pub link: ComputerProgramStrings,
+    pub archive: ComputerProgramStrings,
+}
+
+#[derive(Deserialize)]
+pub struct ComputerCommandStrings {
+    pub help: String,
+    pub ls: String,
+    pub pwd: String,
+    pub whoami: String,
+    pub hostname: String,
+    pub echo: String,
+    pub history: String,
+    pub clear: String,
+}
+
+#[derive(Deserialize)]
+pub struct ComputerProgramStrings {
+    pub name: String,
+    pub output: String,
+}
+
+#[derive(Deserialize)]
+pub struct StorageStrings {
+    pub title: String,
+    pub open: String,
+    pub no_space: String,
 }
 
 #[derive(Deserialize)]
@@ -102,11 +155,27 @@ pub struct SystemReportStrings {
     pub os_name: String,
     pub processor: String,
     pub charge: String,
+    pub shutdown: String,
     pub chassis: String,
     pub chassis_healthy: String,
     pub chassis_damaged: String,
     pub chassis_critical: String,
     pub no_data: String,
+    pub console: ProcessorConsoleStrings,
+}
+
+#[derive(Deserialize)]
+pub struct ProcessorConsoleStrings {
+    pub title: String,
+    pub info_tag: String,
+    pub warning_tag: String,
+    pub error_tag: String,
+    pub info: Vec<String>,
+    pub warning: Vec<String>,
+    pub error: Vec<String>,
+    pub offline: String,
+    #[serde(default)]
+    pub offline_variants: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -152,6 +221,9 @@ impl Strings {
                 "ship",
                 "location",
                 "inventory",
+                "rack",
+                "computer",
+                "storage",
                 "ship_rooms",
                 "terminal_benchmark",
             ] {

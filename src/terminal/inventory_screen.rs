@@ -10,22 +10,36 @@ use ratatui::{
 };
 
 use crate::{
-    inventory::{Inventory, Item, SLOT_COUNT},
+    inventory::{BatteryCharge, Inventory, Item, SLOT_COUNT},
     locale::{InventoryStrings, ItemStrings, Strings},
 };
 
 use super::{
     draw_pixels,
     robot_integrity::{Indicator, Preview},
+    storage_screen::StorageScreen,
     theme,
 };
+use crate::storage::Storage;
 
-const ACCENT: Color = Color::Rgb(229, 184, 126);
+pub(super) const ACCENT: Color = Color::Rgb(229, 184, 126);
+
+pub(super) struct InspectionFrame<'a> {
+    pub pixels: Option<&'a [u8]>,
+    pub unavailable: bool,
+    pub ascii_fill: bool,
+}
+
+pub(super) enum LeftPanel<'a> {
+    Condition,
+    Storage(&'a mut StorageScreen, &'a Storage),
+}
 
 #[derive(Default)]
 pub(super) struct InventoryScreen {
     selected: usize,
     integrity: Preview,
+    show_description: bool,
 }
 
 impl InventoryScreen {
@@ -37,15 +51,41 @@ impl InventoryScreen {
         self.selected
     }
 
+    pub fn select_slot(&mut self, slot: usize) {
+        self.selected = slot.min(SLOT_COUNT - 1);
+    }
+
+    pub fn shows_description(&self) -> bool {
+        self.show_description
+    }
+
+    pub fn toggle_inspection(&mut self) {
+        self.show_description = !self.show_description;
+    }
+
+    pub fn reset_inspection(&mut self) {
+        self.show_description = false;
+    }
+
     pub fn advance(&mut self, delta: Duration) {
         self.integrity.advance(delta);
     }
 
-    pub fn handle_key(&mut self, key: KeyCode) {
+    pub fn select_slot_key(&mut self, key: KeyCode) -> bool {
         match key {
-            KeyCode::Left if self.selected > 0 => self.selected -= 1,
-            KeyCode::Right if self.selected + 1 < SLOT_COUNT => self.selected += 1,
-            KeyCode::Char(digit @ '1'..='6') => self.selected = (digit as u8 - b'1').into(),
+            KeyCode::Left => self.selected = self.selected.saturating_sub(1),
+            KeyCode::Right => self.select_slot(self.selected + 1),
+            KeyCode::Char(digit @ '1'..='6') => self.select_slot((digit as u8 - b'1').into()),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn handle_key(&mut self, key: KeyCode) {
+        if self.select_slot_key(key) {
+            return;
+        }
+        match key {
             KeyCode::F(1) => self.integrity.select(Indicator::Relay),
             KeyCode::F(2) => self.integrity.select(Indicator::Handshake),
             KeyCode::F(3) => self.integrity.select(Indicator::Matrix),
@@ -60,19 +100,23 @@ impl InventoryScreen {
         &self,
         frame: &mut Frame,
         contents: &Inventory,
-        pixels: Option<&[u8]>,
         strings: &Strings,
-        unavailable: bool,
-        ascii_fill: bool,
+        inspection_frame: InspectionFrame<'_>,
+        left_panel: LeftPanel<'_>,
     ) {
         use Constraint::{Fill, Length};
 
         let labels = &strings.inventory;
-        let occupied = contents.slots().iter().flatten().count();
+        let carried_item = contents.item(self.selected);
+        let (title, carried_focused, item) = match &left_panel {
+            LeftPanel::Condition => (&labels.title, true, carried_item),
+            LeftPanel::Storage(screen, storage) if screen.list_focused() => {
+                (&strings.storage.title, false, screen.item(storage))
+            }
+            LeftPanel::Storage(..) => (&strings.storage.title, true, carried_item),
+        };
         let screen = frame.area();
-        let shell = panel(ACCENT)
-            .title(format!(" {} ", labels.title))
-            .title(Line::from(format!(" {occupied}/{SLOT_COUNT} ")).right_aligned());
+        let shell = panel(ACCENT).title(format!(" {title} "));
         let body = shell.inner(screen);
         frame.render_widget(shell, screen);
 
@@ -82,16 +126,20 @@ impl InventoryScreen {
         let [condition, inspection] = Layout::horizontal([Length(37), Fill(1)])
             .spacing(1)
             .areas(upper);
-        self.draw_slots(frame, slots, labels, contents);
-        draw_condition(frame, condition, labels, &self.integrity, contents.charge());
+        self.draw_slots(frame, slots, labels, contents, carried_focused);
+        match left_panel {
+            LeftPanel::Condition => {
+                draw_condition(frame, condition, labels, &self.integrity, contents.charge());
+            }
+            LeftPanel::Storage(screen, storage) => screen.draw(frame, condition, storage, strings),
+        }
         draw_inspection(
             frame,
             inspection,
-            contents.item(self.selected),
-            pixels,
+            item,
             strings,
-            unavailable,
-            ascii_fill,
+            inspection_frame,
+            self.show_description,
         );
     }
 
@@ -101,12 +149,13 @@ impl InventoryScreen {
         area: Rect,
         labels: &InventoryStrings,
         contents: &Inventory,
+        focused: bool,
     ) {
         let slots = Layout::horizontal([Constraint::Fill(1); SLOT_COUNT])
             .spacing(1)
             .split(area);
-        for (index, (&slot, item)) in slots.iter().zip(contents.slots()).enumerate() {
-            let (border, background) = if index == self.selected {
+        for (index, (&slot, &item)) in slots.iter().zip(contents.slots()).enumerate() {
+            let (border, background) = if focused && index == self.selected {
                 (ACCENT, theme::SELECTION)
             } else {
                 (theme::BORDER, theme::PANEL)
@@ -114,11 +163,8 @@ impl InventoryScreen {
             let block = panel(border).title(format!(" {} ", index + 1));
             let inner = block.inner(slot);
             let (text, color) = match item {
-                Some(stack) => (
-                    format!("{} ×{}", item_labels(labels, stack.item).name, stack.count),
-                    theme::TEXT,
-                ),
-                None => ("—".to_owned(), theme::SECONDARY),
+                Some(item) => (item_labels(labels, item).name.as_str(), theme::TEXT),
+                None => ("—", theme::SECONDARY),
             };
             frame.render_widget(block.style(Style::new().bg(background)), slot);
             frame.render_widget(
@@ -136,16 +182,17 @@ impl InventoryScreen {
     }
 }
 
-fn panel(color: Color) -> Block<'static> {
+pub(super) fn panel(color: Color) -> Block<'static> {
     Block::new().borders(Borders::ALL).border_style(color)
 }
 
-fn item_labels(labels: &InventoryStrings, item: Item) -> &ItemStrings {
+pub(super) fn item_labels(labels: &InventoryStrings, item: Item) -> &ItemStrings {
     match item {
         Item::RepairKit => &labels.repair_kit,
         Item::Battery => &labels.battery,
         Item::IceSample => &labels.ice_sample,
         Item::Pass => &labels.pass,
+        Item::SampleDisk => &labels.sample_disk,
     }
 }
 
@@ -154,13 +201,17 @@ fn draw_condition(
     area: Rect,
     labels: &InventoryStrings,
     preview: &Preview,
-    charge: u8,
+    charge: BatteryCharge,
 ) {
     use Constraint::{Fill, Length};
 
-    let [indicator, effects] = Layout::vertical([Length(14), Fill(1)])
-        .spacing(1)
-        .areas(area);
+    let integrity_height = (area.height / 2 + 1).clamp(12, 15);
+    // У рамки эффектов остаются две строки с содержимым даже при 120 × 30.
+    let console_height = area.height.saturating_sub(integrity_height + 6).min(12);
+    let [indicator, console, effects] =
+        Layout::vertical([Length(integrity_height), Length(console_height), Fill(1)])
+            .spacing(1)
+            .areas(area);
     let integrity_block = panel(theme::BORDER)
         .title(format!(" {} ", labels.integrity))
         .title_bottom(Line::from(format!(" {} ", preview.name(labels))).centered())
@@ -169,10 +220,19 @@ fn draw_condition(
     frame.render_widget(integrity_block, indicator);
     preview.draw(frame, indicator_body, labels, charge);
 
+    let console_labels = &labels.system_report.console;
+    let console_block = panel(theme::BORDER)
+        .title(format!(" {} ", console_labels.title))
+        .style(Style::new().bg(theme::PANEL));
+    let console_body = console_block.inner(console).inner(Margin::new(1, 0));
+    frame.render_widget(console_block, console);
+    preview.draw_console(frame, console_body, console_labels);
+
     let effects_block = panel(theme::BORDER)
         .title(format!(" {} ", labels.effects))
         .style(Style::new().bg(theme::PANEL));
-    let list = effects_block.inner(effects).inner(Margin::new(1, 1));
+    let effects_body = effects_block.inner(effects);
+    let list = effects_body.inner(Margin::new(1, u16::from(effects_body.height >= 4)));
     frame.render_widget(effects_block, effects);
     frame.render_widget(
         Paragraph::new(vec![
@@ -191,52 +251,45 @@ fn draw_inspection(
     frame: &mut Frame,
     area: Rect,
     item: Option<Item>,
-    pixels: Option<&[u8]>,
     strings: &Strings,
-    unavailable: bool,
-    ascii_fill: bool,
+    inspection: InspectionFrame<'_>,
+    show_description: bool,
 ) {
     let labels = &strings.inventory;
-    let block = panel(theme::BORDER).title(format!(" {} ", labels.inspection));
-    let image = block.inner(area);
+    let block = panel(theme::BORDER);
+    let body = block.inner(area);
     frame.render_widget(block, area);
     let Some(item) = item else {
-        centered(frame, image, &labels.empty);
+        centered(frame, body, &labels.empty);
         return;
     };
-    let labels = item_labels(labels, item);
-    let [title, image, caption] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Fill(1),
-        Constraint::Length(2),
-    ])
-    .areas(image);
-    frame.render_widget(
-        Paragraph::new(labels.name.as_str())
-            .centered()
-            .style(theme::TEXT),
-        title,
-    );
-    if let Some(pixels) = pixels {
-        draw_pixels(frame, image, pixels, ascii_fill);
+    if show_description {
+        let body = body.centered_horizontally(Constraint::Max(64));
+        let offset = body.height / 3;
+        frame.render_widget(
+            Paragraph::new(item_labels(labels, item).description.as_str())
+                .centered()
+                .style(theme::TEXT)
+                .wrap(Wrap { trim: true }),
+            Rect {
+                y: body.y + offset,
+                height: body.height - offset,
+                ..body
+            },
+        );
+    } else if let Some(pixels) = inspection.pixels {
+        draw_pixels(frame, body, pixels, inspection.ascii_fill);
     } else {
         centered(
             frame,
-            image,
-            if unavailable {
-                &strings.inventory.unavailable
+            body,
+            if inspection.unavailable {
+                &labels.unavailable
             } else {
                 &strings.loading
             },
         );
     }
-    frame.render_widget(
-        Paragraph::new(labels.description.as_str())
-            .centered()
-            .style(theme::SECONDARY)
-            .wrap(Wrap { trim: true }),
-        caption,
-    );
 }
 
 fn centered(frame: &mut Frame, area: Rect, text: &str) {

@@ -1,4 +1,5 @@
 pub mod benchmark;
+mod computer_screen;
 mod dialog;
 mod inventory_screen;
 mod menu;
@@ -6,6 +7,7 @@ mod minimap;
 mod robot_integrity;
 mod settings_screen;
 mod ship_screen;
+mod storage_screen;
 mod theme;
 
 use std::{
@@ -21,14 +23,17 @@ use crate::{
     inventory::Item,
     locale::Strings,
     preferences::Preferences,
+    rack::{Choice, Rack},
     render::{self, Renderer, View},
     scene::Settings,
-    ship::Action,
+    ship::{Action, Equipment, LookDirection},
+    storage::Storage,
 };
 
-use inventory_screen::InventoryScreen;
-
+use computer_screen::ComputerScreen;
 use dialog::RoomDialog;
+use inventory_screen::{InspectionFrame, InventoryScreen, LeftPanel};
+use storage_screen::StorageScreen;
 
 const MIN_COLUMNS: u16 = 120;
 const MIN_ROWS: u16 = 30;
@@ -70,9 +75,13 @@ enum Screen {
     Settings,
     Stage,
     Ship,
+    Rack,
+    ComputerApproach,
+    Computer,
     ShipPreview,
     Location,
     Inventory,
+    Storage,
 }
 
 impl Screen {
@@ -81,10 +90,29 @@ impl Screen {
             Self::Menu | Self::Settings => View::Menu,
             Self::Stage => View::Stage,
             Self::Ship => View::Ship,
+            Self::Rack => View::CloseUp(Equipment::Rack),
+            Self::ComputerApproach | Self::Computer => View::CloseUp(Equipment::Computer),
             Self::ShipPreview => View::ShipPreview,
             Self::Location => View::Location,
-            Self::Inventory => View::Inventory(item),
+            Self::Inventory | Self::Storage => View::Inventory(item),
         }
+    }
+
+    fn render_view(
+        self,
+        renderer: &Renderer,
+        inventory: &InventoryScreen,
+        storage: &StorageScreen,
+    ) -> View {
+        let item = match self {
+            Self::Inventory | Self::Storage if inventory.shows_description() => None,
+            Self::Storage if storage.list_focused() => renderer
+                .storage()
+                .and_then(|contents| storage.item(contents)),
+            Self::Inventory | Self::Storage => inventory.item(renderer.inventory()),
+            _ => None,
+        };
+        self.view(item)
     }
 }
 
@@ -104,6 +132,8 @@ fn display_loop(
         View::Menu => Screen::Menu,
         View::Stage => Screen::Stage,
         View::Ship => Screen::Ship,
+        View::CloseUp(Equipment::Rack) => Screen::Rack,
+        View::CloseUp(Equipment::Computer) => Screen::ComputerApproach,
         View::ShipPreview => Screen::ShipPreview,
         View::Location => Screen::Location,
         View::Inventory(_) => Screen::Inventory,
@@ -128,30 +158,69 @@ fn display_loop(
     let mut rate = FrameRate::new(deadline);
     let mut pixels = None;
     let mut room_dialog: Option<RoomDialog<'_>> = None;
+    let mut computer = ComputerScreen::default();
     let mut inventory = InventoryScreen::default();
+    let mut storage = StorageScreen::default();
     let mut inventory_return = screen;
 
     loop {
         if event::poll(deadline.saturating_duration_since(Instant::now()))? {
-            if let Event::Key(key) = event::read()?
-                && key.kind == KeyEventKind::Press
-            {
+            if let Event::Key(key) = event::read()? {
+                if screen == Screen::Computer && key.code != KeyCode::Esc {
+                    if key.kind == KeyEventKind::Press
+                        || (key.kind == KeyEventKind::Repeat
+                            && matches!(key.code, KeyCode::Char(_) | KeyCode::Backspace))
+                    {
+                        computer.handle_key(key, &strings.computer);
+                    }
+                    continue;
+                }
+                let location_action = if matches!(screen, Screen::Ship | Screen::Location) {
+                    ship_action(key)
+                } else {
+                    None
+                };
+                let scroll_repeat = screen == Screen::Storage
+                    && key.kind == KeyEventKind::Repeat
+                    && matches!(key.code, KeyCode::Up | KeyCode::Down);
+                if key.kind != KeyEventKind::Press && location_action.is_none() && !scroll_repeat {
+                    continue;
+                }
+                let storage_moving =
+                    screen == Screen::Ship && renderer.storage().is_some_and(Storage::moving);
+                let close_panel = key.code == KeyCode::Esc
+                    && (matches!(
+                        screen,
+                        Screen::Rack
+                            | Screen::ComputerApproach
+                            | Screen::Computer
+                            | Screen::Inventory
+                            | Screen::Storage
+                    ) || storage_moving);
                 let back_to_menu = key.code == KeyCode::Esc
-                    && !matches!(screen, Screen::Menu | Screen::Inventory)
+                    && screen != Screen::Menu
+                    && !close_panel
                     && initial_view == View::Menu;
-                let close_inventory = screen == Screen::Inventory && key.code == KeyCode::Esc;
-                if is_exit_key(key) && !back_to_menu && !close_inventory {
+                if is_exit_key(key) && !back_to_menu && !close_panel {
                     return Ok(());
                 }
-                let previous_view = screen.view(inventory.item(renderer.inventory()));
+                if storage_moving {
+                    continue;
+                }
+                let previous_view = screen.render_view(renderer, &inventory, &storage);
                 let next_screen = match (screen, key.code) {
                     (Screen::Ship | Screen::Location, KeyCode::Tab)
-                        if renderer.inventory().is_some() =>
+                        if renderer.inventory().is_some() && !renderer.close_up_moving() =>
                     {
                         inventory_return = screen;
+                        inventory.reset_inspection();
                         Some(Screen::Inventory)
                     }
                     (Screen::Inventory, KeyCode::Esc | KeyCode::Tab) => Some(inventory_return),
+                    (Screen::Inventory | Screen::Storage, KeyCode::Char(' ')) => {
+                        inventory.toggle_inspection();
+                        None
+                    }
                     (Screen::Inventory, KeyCode::Enter) => {
                         renderer.use_battery(inventory.selected_slot());
                         None
@@ -159,6 +228,50 @@ fn display_loop(
                     (Screen::Inventory, code) => {
                         inventory.handle_key(code);
                         None
+                    }
+                    (Screen::Storage, KeyCode::Esc | KeyCode::Tab) => {
+                        renderer.close_storage();
+                        Some(Screen::Ship)
+                    }
+                    (Screen::Storage, code) => {
+                        storage.handle_key(code, &mut inventory, renderer);
+                        None
+                    }
+                    (Screen::Rack, code) => {
+                        if let Some((rack, inventory)) = renderer.rack() {
+                            match code {
+                                KeyCode::Esc | KeyCode::Char('e' | 'E' | 'у' | 'У')
+                                    if !rack.moving() =>
+                                {
+                                    Some(Screen::Ship)
+                                }
+                                KeyCode::Char(digit @ '1'..='9')
+                                    if !renderer.close_up_moving()
+                                        && !key.modifiers.intersects(
+                                            KeyModifiers::CONTROL
+                                                | KeyModifiers::ALT
+                                                | KeyModifiers::SUPER,
+                                        ) =>
+                                {
+                                    let size = terminal.size()?;
+                                    if fits(size.width, size.height) {
+                                        let choice = rack
+                                            .choices(inventory)
+                                            .nth(digit as usize - '1' as usize);
+                                        if let Some(choice) = choice {
+                                            renderer.choose_rack(choice);
+                                        }
+                                    }
+                                    None
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            Some(Screen::Ship)
+                        }
+                    }
+                    (Screen::ComputerApproach | Screen::Computer, KeyCode::Esc) => {
+                        Some(Screen::Ship)
                     }
                     (_, KeyCode::Esc) if back_to_menu => Some(Screen::Menu),
                     (Screen::Menu, KeyCode::Up) => {
@@ -214,31 +327,53 @@ fn display_loop(
                         None
                     }
                     (Screen::Ship | Screen::Location, code)
-                        if !key.modifiers.intersects(
-                            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
-                        ) =>
+                        if !renderer.close_up_moving()
+                            && renderer
+                                .inventory()
+                                .is_some_and(|inventory| inventory.has_power())
+                            && !key.modifiers.intersects(
+                                KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+                            ) =>
                     {
                         let size = terminal.size()?;
                         if fits(size.width, size.height) {
-                            if let Some(action) = ship_action(code) {
+                            if let Some(action) = location_action {
                                 renderer.location_action(action);
+                                None
+                            } else if screen == Screen::Ship
+                                && matches!(code, KeyCode::Char('1') | KeyCode::Enter)
+                                && renderer.can_open_storage()
+                            {
+                                renderer.open_storage();
+                                None
                             } else if let Some(dialog) = &mut room_dialog {
                                 dialog.handle_key(code);
+                                None
+                            } else {
+                                dialog::choice_index(code)
+                                    .and_then(|index| renderer.equipment_choices().nth(index))
+                                    .map(|equipment| match equipment {
+                                        Equipment::Rack => Screen::Rack,
+                                        Equipment::Computer => Screen::ComputerApproach,
+                                    })
                             }
+                        } else {
+                            None
                         }
-                        None
                     }
                     _ => None,
                 };
                 let next = next_screen.unwrap_or(screen);
-                let next_view = next.view(inventory.item(renderer.inventory()));
+                let next_view = next.render_view(renderer, &inventory, &storage);
                 if previous_view != next_view {
                     renderer.set_view(next_view);
-                    deadline = Instant::now();
-                    last_tick = None;
-                    last_readback = deadline;
-                    rate = FrameRate::new(deadline);
-                    pixels = None;
+                    if !previous_view.close_up_transition(next_view) {
+                        deadline = Instant::now();
+                        last_tick = None;
+                        last_readback = deadline;
+                        rate = FrameRate::new(deadline);
+                        pixels = None;
+                    }
                     if screen != Screen::Inventory && next != Screen::Inventory {
                         room_dialog = None;
                     }
@@ -251,7 +386,9 @@ fn display_loop(
         let now = Instant::now();
         let size = terminal.size()?;
         let mut has_new_frame = false;
-        if fits(size.width, size.height) {
+        let computer_camera_arrived =
+            screen == Screen::ComputerApproach && !renderer.close_up_moving();
+        if fits(size.width, size.height) && screen != Screen::Computer {
             deadline = now + frame_interval;
             let delta = last_tick
                 .replace(now)
@@ -264,14 +401,17 @@ fn display_loop(
                 pixels = Some(frame);
                 has_new_frame = true;
             }
-            if matches!(screen, Screen::Ship | Screen::Location) && pixels.is_some() {
+            if matches!(screen, Screen::Ship | Screen::Location)
+                && pixels.is_some()
+                && !renderer.close_up_moving()
+            {
                 RoomDialog::update(
                     &mut room_dialog,
                     ship_screen::active_room(renderer, strings),
                     delta,
                 );
             }
-            let view = screen.view(inventory.item(renderer.inventory()));
+            let view = screen.render_view(renderer, &inventory, &storage);
             if now.saturating_duration_since(last_readback) >= FRAME_TIMEOUT
                 && !matches!(view, View::Inventory(None))
                 && !(view != View::Stage && renderer.scene_unavailable())
@@ -318,19 +458,33 @@ fn display_loop(
                         strings,
                         preferences.ascii_fill,
                     ),
-                    Screen::Inventory => {
+                    Screen::Inventory | Screen::Storage => {
                         if let Some(contents) = renderer.inventory() {
+                            let left = match (screen, renderer.storage()) {
+                                (Screen::Storage, Some(chest)) => {
+                                    LeftPanel::Storage(&mut storage, chest)
+                                }
+                                _ => LeftPanel::Condition,
+                            };
                             inventory.draw(
                                 frame,
                                 contents,
-                                pixels.as_deref(),
                                 strings,
-                                renderer.scene_unavailable(),
-                                preferences.ascii_fill,
+                                InspectionFrame {
+                                    pixels: pixels.as_deref(),
+                                    unavailable: renderer.scene_unavailable(),
+                                    ascii_fill: preferences.ascii_fill,
+                                },
+                                left,
                             );
                         }
                     }
-                    Screen::Ship | Screen::ShipPreview | Screen::Location => {
+                    Screen::Computer => computer.draw(frame, &strings.computer),
+                    Screen::Ship
+                    | Screen::Rack
+                    | Screen::ComputerApproach
+                    | Screen::ShipPreview
+                    | Screen::Location => {
                         ship_screen::draw(
                             frame,
                             pixels.as_deref(),
@@ -339,8 +493,42 @@ fn display_loop(
                             strings,
                             preferences.ascii_fill,
                         );
-                        if let Some(dialog) = &room_dialog {
+                        if screen == Screen::Rack {
+                            if pixels.is_some()
+                                && !renderer.close_up_moving()
+                                && let Some((rack, inventory)) = renderer.rack()
+                                && !rack.moving()
+                            {
+                                let choices: Vec<_> = rack
+                                    .choices(inventory)
+                                    .map(|choice| match choice {
+                                        Choice::Insert(_) => {
+                                            strings.inventory.sample_disk.name.as_str()
+                                        }
+                                        Choice::Remove => strings.rack.remove.as_str(),
+                                    })
+                                    .collect();
+                                dialog::draw_choices(
+                                    frame,
+                                    &strings.rack.name,
+                                    &choices,
+                                    &strings.rack.no_disks,
+                                );
+                            }
+                        } else if screen == Screen::Ship
+                            && pixels.is_some()
+                            && renderer.can_open_storage()
+                        {
+                            dialog::draw_choices(
+                                frame,
+                                &strings.storage.title,
+                                &[&strings.storage.open],
+                                "",
+                            );
+                        } else if let Some(dialog) = &room_dialog {
                             dialog.draw(frame);
+                        } else if screen == Screen::Ship && pixels.is_some() {
+                            ship_screen::draw_equipment(frame, renderer, strings);
                         }
                     }
                 }
@@ -354,16 +542,55 @@ fn display_loop(
             }
         })?;
         rate.record(shown, Instant::now());
+        // Показываем крупный план монитора перед переключением на его 2D-интерфейс.
+        if computer_camera_arrived && shown {
+            let disk_present = renderer
+                .rack()
+                .is_some_and(|(rack, _)| matches!(rack, Rack::Seated(_)));
+            computer.open(disk_present);
+            screen = Screen::Computer;
+            deadline = Instant::now();
+        }
+        // Сначала показываем кадр с открытой крышкой, затем переключаемся на осмотр предметов.
+        if screen == Screen::Ship && shown && renderer.storage().is_some_and(Storage::is_open) {
+            screen = Screen::Storage;
+            storage = StorageScreen::default();
+            inventory.reset_inspection();
+            renderer.set_view(screen.render_view(renderer, &inventory, &storage));
+            pixels = None;
+            deadline = Instant::now();
+            last_tick = None;
+            last_readback = deadline;
+        }
     }
 }
 
-fn ship_action(code: KeyCode) -> Option<Action> {
-    match code {
-        KeyCode::Up | KeyCode::Char('w' | 'W' | 'ц' | 'Ц') => Some(Action::Forward),
-        KeyCode::Down | KeyCode::Char('s' | 'S' | 'ы' | 'Ы') => Some(Action::Backward),
-        KeyCode::Left | KeyCode::Char('a' | 'A' | 'ф' | 'Ф') => Some(Action::TurnLeft),
-        KeyCode::Right | KeyCode::Char('d' | 'D' | 'в' | 'В') => Some(Action::TurnRight),
-        KeyCode::Char('e' | 'E' | 'у' | 'У') => Some(Action::Interact),
+fn ship_action(key: KeyEvent) -> Option<Action> {
+    let (movement, look) = match key.code {
+        KeyCode::Up | KeyCode::Char('w' | 'W' | 'ц' | 'Ц') => {
+            (Action::Forward, LookDirection::Up)
+        }
+        KeyCode::Down | KeyCode::Char('s' | 'S' | 'ы' | 'Ы') => {
+            (Action::Backward, LookDirection::Down)
+        }
+        KeyCode::Left | KeyCode::Char('a' | 'A' | 'ф' | 'Ф') => {
+            (Action::TurnLeft, LookDirection::Left)
+        }
+        KeyCode::Right | KeyCode::Char('d' | 'D' | 'в' | 'В') => {
+            (Action::TurnRight, LookDirection::Right)
+        }
+        KeyCode::Char('e' | 'E' | 'у' | 'У') if key.kind == KeyEventKind::Press => {
+            return Some(Action::Interact);
+        }
+        _ => return None,
+    };
+    match key.kind {
+        KeyEventKind::Press | KeyEventKind::Repeat
+            if key.modifiers.contains(KeyModifiers::SHIFT) =>
+        {
+            Some(Action::Look(look))
+        }
+        KeyEventKind::Press => Some(movement),
         _ => None,
     }
 }
@@ -488,6 +715,52 @@ impl FrameRate {
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn shift_remaps_direction_keys_only_while_pressed() {
+        use KeyCode::{Char, Down, Left, Right, Up};
+
+        for (codes, movement, look) in [
+            (
+                [Up, Char('w'), Char('W'), Char('ц'), Char('Ц')],
+                Action::Forward,
+                LookDirection::Up,
+            ),
+            (
+                [Down, Char('s'), Char('S'), Char('ы'), Char('Ы')],
+                Action::Backward,
+                LookDirection::Down,
+            ),
+            (
+                [Left, Char('a'), Char('A'), Char('ф'), Char('Ф')],
+                Action::TurnLeft,
+                LookDirection::Left,
+            ),
+            (
+                [Right, Char('d'), Char('D'), Char('в'), Char('В')],
+                Action::TurnRight,
+                LookDirection::Right,
+            ),
+        ] {
+            for code in codes {
+                assert_eq!(
+                    ship_action(KeyEvent::new(code, KeyModifiers::NONE)).as_ref(),
+                    Some(&movement)
+                );
+                for kind in [KeyEventKind::Press, KeyEventKind::Repeat] {
+                    let shifted = KeyEvent::new_with_kind(code, KeyModifiers::SHIFT, kind);
+                    assert_eq!(ship_action(shifted), Some(Action::Look(look)));
+                }
+                let released =
+                    KeyEvent::new_with_kind(code, KeyModifiers::SHIFT, KeyEventKind::Release);
+                assert_eq!(ship_action(released), None);
+            }
+        }
+        assert_eq!(
+            ship_action(KeyEvent::new(Char('E'), KeyModifiers::SHIFT)),
+            Some(Action::Interact),
+        );
+    }
 
     #[test]
     fn image_respects_cell_aspect_and_uses_rgb_order() -> Result<(), std::convert::Infallible> {
