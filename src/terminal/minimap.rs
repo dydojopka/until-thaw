@@ -51,7 +51,7 @@ pub(super) fn draw(frame: &mut Frame, body: Rect, interior: &Interior, player: P
             } else if interior.has_cell(cell) {
                 ("[ ]", theme::SECONDARY)
             } else {
-                ("░░░", theme::MUTED)
+                ("///", theme::MUTED)
             };
             buffer.set_string(map.x + column * TILE_WIDTH, map.y + row, text, color);
         }
@@ -103,9 +103,9 @@ mod tests {
         let buffer = terminal.backend().buffer();
         let row = |y| (2..19).map(|x| buffer[(x, y)].symbol()).collect::<String>();
         assert_eq!(row(6), "┌───────────────┐");
-        assert_eq!(row(7), "│░░░░░░[ ]░░░░░░│");
-        assert_eq!(row(9), "│░░░[ ][↑][ ]░░░│");
-        assert_eq!(row(11), "│░░░░░░░░░░░░░░░│");
+        assert_eq!(row(7), "│//////[ ]//////│");
+        assert_eq!(row(9), "│///[ ][↑][ ]///│");
+        assert_eq!(row(11), "│///////////////│");
         assert_eq!(row(12), "└───────────────┘");
         assert_eq!(buffer[(2, 6)].fg, theme::BORDER);
         assert_eq!(buffer[(10, 9)].fg, theme::HIGHLIGHT);
@@ -119,9 +119,9 @@ mod tests {
         terminal.draw(|frame| draw(frame, body, &interior, movement.map_position()))?;
         let buffer = terminal.backend().buffer();
         let row = |y| (2..19).map(|x| buffer[(x, y)].symbol()).collect::<String>();
-        assert_eq!(row(7), "│░░░[ ][ ]░░░░░░│");
-        assert_eq!(row(9), "│░░░░░░[↑]░░░░░░│");
-        assert_eq!(row(10), "│░░░[ ][ ][ ]░░░│");
+        assert_eq!(row(7), "│///[ ][ ]//////│");
+        assert_eq!(row(9), "│//////[↑]//////│");
+        assert_eq!(row(10), "│///[ ][ ][ ]///│");
         Ok(())
     }
 }
