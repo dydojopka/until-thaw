@@ -2,10 +2,13 @@ use std::{collections::HashMap, f32::consts::FRAC_PI_2, time::Duration};
 
 use bevy::prelude::*;
 
+pub mod airlock;
+
 pub const COMMUNICATIONS_ROOM: &str = "Communications";
 
 const CELL_SIZE: f32 = 2.4;
 const MARKER_TOLERANCE: f32 = 0.05;
+const MAX_SURFACE_RISE: f32 = 0.9;
 const STEP_DURATION: Duration = Duration::from_millis(280);
 const TURN_DURATION: Duration = Duration::from_millis(180);
 const DOOR_DURATION: Duration = Duration::from_millis(180);
@@ -128,6 +131,10 @@ impl Movement {
         }
         let cell = &interior.cells[&self.player.cell];
         cell.view.map(|_| cell.room.as_str())
+    }
+
+    pub fn can_board(&self, interior: &Interior) -> bool {
+        self.transition.is_none() && interior.boarding == Some(self.player.cell)
     }
 
     pub fn room_view_weight(&self, interior: &Interior, room: &str) -> f32 {
@@ -255,6 +262,8 @@ struct Passage {
 
 pub struct Interior {
     cells: HashMap<IVec2, Cell>,
+    boarding: Option<IVec2>,
+    ramp: airlock::Ramp,
     passages: Vec<Passage>,
     root: Transform,
     eye_height: f32,
@@ -273,6 +282,8 @@ impl Interior {
         let mut cells = HashMap::new();
         let mut passages = Vec::new();
         let mut views = HashMap::new();
+        let mut boarding = None;
+        let mut ramp = airlock::Ramp::default();
         for (name, transform) in markers {
             let center = transform.translation;
             if let Some(position) = name.strip_prefix("Position_") {
@@ -290,6 +301,12 @@ impl Interior {
                 if cells.insert(coordinate, cell).is_some() {
                     return None;
                 }
+            } else if name == "BoardingPoint" {
+                boarding = Some(cell_at(center)?);
+            } else if name == "RampHinge" {
+                ramp.hinge = Some(center);
+            } else if name == "RampFoot" {
+                ramp.foot = Some(center);
             } else if let Some(name) = name.strip_prefix("Door_") {
                 passages.push(Passage {
                     center,
@@ -312,6 +329,8 @@ impl Interior {
         let facing = heading(start.view.unwrap_or(camera));
         Some(Self {
             cells,
+            boarding,
+            ramp,
             passages,
             root,
             eye_height,
@@ -342,7 +361,12 @@ impl Interior {
                 };
                 let destination = player.cell + step;
                 let to = self.cells.get(&destination)?;
-                if from.room != to.room || (from.center.y - to.center.y).abs() > MARKER_TOLERANCE {
+                let rise = if from.room == "Surface" {
+                    MAX_SURFACE_RISE
+                } else {
+                    MARKER_TOLERANCE
+                };
+                if from.room != to.room || (from.center.y - to.center.y).abs() > rise {
                     return None;
                 }
                 player.cell = destination;
@@ -440,6 +464,40 @@ mod tests {
             }),
         )
         .ok_or("invalid layout")
+    }
+
+    #[test]
+    fn crosses_gentle_snow_slopes_and_boards_only_at_rest() -> Result<(), &'static str> {
+        let markers = [
+            ("Position_Surface_1", Vec3::ZERO),
+            ("Position_Surface_2", Vec3::new(0.0, 0.44, -CELL_SIZE)),
+            ("Position_Surface_3", Vec3::new(0.0, 2.0, -2.0 * CELL_SIZE)),
+            ("BoardingPoint", Vec3::ZERO),
+        ];
+        let map = Interior::new(
+            Transform::IDENTITY,
+            Transform::from_xyz(0.0, 1.65, 0.0),
+            PerspectiveProjection::default(),
+            markers.map(|(name, center)| (name.to_owned(), Transform::from_translation(center))),
+        )
+        .ok_or("surface")?;
+        let mut movement = Movement::new(map.start);
+        assert!(movement.can_board(&map));
+        movement.request(Action::Forward);
+        movement.advance(&map, Duration::ZERO);
+        assert!(!movement.can_board(&map));
+        let step = movement.advance(&map, STEP_DURATION).ok_or("slope")?;
+        assert!((step.translation.y - 2.09).abs() < 1e-5);
+        assert!(!movement.can_board(&map));
+        assert!(
+            map.apply(movement.map_position(), Action::Forward)
+                .is_none()
+        );
+        movement.request(Action::Backward);
+        movement.advance(&map, Duration::ZERO);
+        movement.advance(&map, STEP_DURATION);
+        assert!(movement.can_board(&map));
+        Ok(())
     }
 
     #[test]

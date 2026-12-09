@@ -156,7 +156,7 @@ fn animate(
     }
 }
 
-fn random(index: u32, channel: u32) -> f32 {
+pub(crate) fn random(index: u32, channel: u32) -> f32 {
     let n = index.wrapping_mul(0x9e37_79b9) ^ channel.wrapping_mul(0x85eb_ca6b);
     let n = (n ^ (n >> 16)).wrapping_mul(0x7feb_352d);
     ((n ^ (n >> 15)) & 0xffff) as f32 / 65_536.0

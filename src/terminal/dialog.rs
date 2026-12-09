@@ -20,6 +20,7 @@ const LETTER_INTERVAL: Duration = Duration::from_millis(26);
 pub(super) struct RoomDialog<'a> {
     room: &'a RoomStrings,
     playback: Option<Playback<'a>>,
+    pub disembark: Option<&'a str>,
 }
 
 struct Playback<'a> {
@@ -78,11 +79,12 @@ impl<'a> RoomDialog<'a> {
             *current = Some(Self {
                 room,
                 playback: Playback::start(&room.dialogue),
+                disembark: None,
             });
         }
     }
 
-    pub(super) fn handle_key(&mut self, key: KeyCode) {
+    pub(super) fn handle_key(&mut self, key: KeyCode) -> bool {
         match key {
             KeyCode::Char(' ') | KeyCode::Enter => {
                 if let Some(playback) = &mut self.playback {
@@ -94,12 +96,16 @@ impl<'a> RoomDialog<'a> {
                 }
             }
             _ if self.playback.is_none() => {
+                if self.disembark.is_some() && choice_index(key) == Some(self.room.actions.len()) {
+                    return true;
+                }
                 self.playback = choice_index(key)
                     .and_then(|index| self.room.actions.get(index))
                     .and_then(|choice| Playback::start(choice.result.pages()));
             }
             _ => {}
         }
+        false
     }
 
     pub(super) fn draw(&self, frame: &mut Frame) {
@@ -107,8 +113,9 @@ impl<'a> RoomDialog<'a> {
             .room
             .actions
             .iter()
-            .take(MAX_CHOICES)
             .map(|action| action.label.as_str())
+            .chain(self.disembark)
+            .take(MAX_CHOICES)
             .collect();
         if options.is_empty() && self.playback.is_none() {
             return;
@@ -208,7 +215,11 @@ mod tests {
         let mut dialog = None;
         RoomDialog::update(&mut dialog, Some(&room), Duration::ZERO);
         let state = dialog.as_mut().ok_or("missing dialogue")?;
+        assert!(!state.handle_key(KeyCode::Char('3')));
+        state.disembark = Some("Выйти");
+        assert!(state.handle_key(KeyCode::Char('3')));
         state.handle_key(KeyCode::Char('1'));
+        assert!(!state.handle_key(KeyCode::Char('3')));
         assert_eq!(
             state.playback.as_ref().map(Playback::visible),
             Some(("е́", false))

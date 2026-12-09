@@ -15,15 +15,19 @@ use std::{path::Path, time::Duration};
 
 use crate::{
     blender_scene::{
-        self, DiskModelReady, DoorPanel, EquipmentShots, InspectionPivot, LocationAsset, RackScene,
-        Scene, Source, StorageScene,
+        self, DiskModelReady, DoorPanel, EquipmentShots, InspectionPivot, LANDED_HULL_LAYER,
+        LocationAsset, RackScene, Scene, Source, StorageScene,
     },
     inventory::{Inventory, Item},
     menu,
     rack::{Choice, Rack},
     scene::{self, Settings},
-    ship::{self, Equipment},
+    ship::{
+        self, Equipment,
+        airlock::{AirlockTransition, OUTER_DOOR},
+    },
     storage::{self, Storage},
+    storm,
 };
 
 // 256 RGBA-пикселей образуют строку, кратную 256 байтам для копирования wgpu.
@@ -44,6 +48,13 @@ pub enum View {
 }
 
 impl View {
+    pub fn crosses_airlock(self, next: Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Ship, Self::Location) | (Self::Location, Self::Ship)
+        )
+    }
+
     pub fn close_up_transition(self, next: Self) -> bool {
         matches!(
             (self, next),
@@ -76,6 +87,7 @@ struct LocationPlayer(Option<LocationSession>);
 
 struct LocationSession {
     scene: Entity,
+    crossing: Option<AirlockTransition>,
     movement: ship::Movement,
     pose: Transform,
     inventory: Inventory,
@@ -156,6 +168,8 @@ impl Renderer {
             (
                 switch_view,
                 advance_location,
+                animate_airlock_effects,
+                storm::animate,
                 advance_close_up,
                 advance_rack,
                 advance_storage,
@@ -195,9 +209,12 @@ impl Renderer {
     pub fn update(&mut self, settings: Settings, delta: Duration) -> Option<Vec<u8>> {
         let world = self.app.world_mut();
         world.resource_mut::<Settings>().set_if_neq(settings);
+        let session_ready = world.resource::<FrameInbox>().view == Some(View::Location);
         if !settings.paused
             && *world.resource::<View>() == View::Location
             && let Some(session) = &mut world.resource_mut::<LocationPlayer>().0
+            && session.crossing.is_none()
+            && session_ready
         {
             session.inventory.drain_battery(delta);
         }
@@ -228,6 +245,11 @@ impl Renderer {
     pub fn location_view(&self) -> Option<(&ship::Interior, &ship::Movement)> {
         let world = self.app.world();
         let session = world.resource::<LocationPlayer>().0.as_ref()?;
+        if session.crossing.is_some()
+            || world.get::<Source>(session.scene).copied() != world.resource::<View>().source()
+        {
+            return None;
+        }
         let interior = world.get::<Scene>(session.scene)?.interior()?;
         Some((interior, &session.movement))
     }
@@ -378,8 +400,63 @@ fn switch_view(
     let scene_updated = scene
         .as_ref()
         .is_some_and(|(_, scene, _)| scene.is_changed());
-    if !view.is_changed() && !scene_updated {
+    let surface = scenes.iter().find_map(|(_, kind, scene, _)| {
+        if *kind == Source::Location
+            && let Scene::Ready {
+                blizzard, landing, ..
+            } = &*scene
+        {
+            Some((*blizzard, landing.is_some()))
+        } else {
+            None
+        }
+    });
+    let on_surface = source == Some(Source::Location);
+    let landing = surface.is_some_and(|(_, landing)| landing);
+    let ship = scenes
+        .iter()
+        .find_map(|(_, kind, scene, _)| (*kind == Source::Ship).then_some(scene));
+    // При прямом запуске поверхности ждём корабль до первого кадра у аппарели.
+    if on_surface
+        && landing
+        && ship
+            .as_ref()
+            .is_none_or(|scene| matches!(**scene, Scene::Loading))
+    {
         return;
+    }
+    let ship_updated =
+        on_surface && landing && ship.as_ref().is_some_and(|scene| scene.is_changed());
+    if !view.is_changed() && !scene_updated && !ship_updated {
+        return;
+    }
+    if landing
+        && inbox
+            .view
+            .is_some_and(|previous| previous.crosses_airlock(*view))
+    {
+        match scene.as_ref().map(|(entity, scene, _)| (*entity, &**scene)) {
+            None | Some((_, Scene::Loading)) => return,
+            Some((entity, destination)) => {
+                if let Some(session) = &mut player.0
+                    && let Ok((_, _, origin, _)) = scenes.get(session.scene)
+                    && let (Some(from), Some(to)) = (origin.interior(), destination.interior())
+                {
+                    let boarding = *view == View::Ship;
+                    let (ship, surface) = if boarding { (to, from) } else { (from, to) };
+                    if let Some((crossing, arrival)) =
+                        AirlockTransition::new(ship, surface, session.pose, boarding)
+                    {
+                        session.scene = entity;
+                        session.movement = ship::Movement::new(arrival);
+                        session.pose = to.camera(arrival);
+                        session.crossing = Some(crossing);
+                        inbox.view = Some(*view);
+                        return;
+                    }
+                }
+            }
+        }
     }
     let previous_view = inbox.view.replace(*view);
     // Общий и крупный планы используют тот же слой корабля и непрерывный поток кадров.
@@ -388,6 +465,15 @@ fn switch_view(
     }
 
     inbox.scene_unavailable = false;
+    let landed = landing
+        && match source {
+            Some(Source::Ship) => true,
+            Some(Source::Location) => ship
+                .as_deref()
+                .is_some_and(|scene| matches!(scene, Scene::Ready { .. })),
+            _ => false,
+        };
+    let blizzard = (on_surface || landed) && surface.is_some_and(|(blizzard, _)| blizzard);
     let shot = match (
         *view,
         scene.as_ref().map(|(entity, scene, _)| (*entity, &**scene)),
@@ -399,23 +485,23 @@ fn switch_view(
         (View::Ship | View::Location, Some((entity, scene @ Scene::Ready { .. }))) => {
             match scene.interior() {
                 Some(interior) => {
-                    if let Some(session) = &player.0
-                        && session.scene == entity
-                    {
-                        Some((session.pose, interior.projection.clone()))
-                    } else {
-                        let pose = interior.camera(interior.start);
-                        player.0 = Some(LocationSession {
-                            scene: entity,
-                            movement: ship::Movement::new(interior.start),
-                            pose,
-                            inventory: Inventory::default(),
-                            rack: Rack::default(),
-                            focus: CameraFocus::default(),
-                            storage: Storage::default(),
-                        });
-                        Some((pose, interior.projection.clone()))
+                    let session = player.0.get_or_insert_with(|| LocationSession {
+                        scene: entity,
+                        crossing: None,
+                        movement: ship::Movement::new(interior.start),
+                        pose: interior.camera(interior.start),
+                        inventory: Inventory::default(),
+                        rack: Rack::default(),
+                        focus: CameraFocus::default(),
+                        storage: Storage::default(),
+                    });
+                    // Через шлюз переходит тот же робот со своим зарядом, грузом и состоянием корабля.
+                    if session.scene != entity {
+                        session.scene = entity;
+                        session.movement = ship::Movement::new(interior.start);
+                        session.pose = interior.camera(interior.start);
                     }
+                    Some((session.pose, interior.projection.clone()))
                 }
                 None => {
                     player.0 = None;
@@ -451,10 +537,17 @@ fn switch_view(
         commands.entity(previous).despawn();
     }
     inbox.latest = None;
+    if blizzard && shot.is_some() {
+        commands.entity(target.camera).insert(storm::fog());
+    } else {
+        commands.entity(target.camera).remove::<DistanceFog>();
+    }
     commands.entity(target.camera).insert(Camera {
         is_active: shot.is_some(),
         clear_color: if matches!(*view, View::Inventory(_)) {
             ClearColorConfig::Custom(Color::BLACK)
+        } else if blizzard {
+            ClearColorConfig::Custom(storm::HAZE)
         } else {
             ClearColorConfig::Default
         },
@@ -463,11 +556,18 @@ fn switch_view(
     let Some((transform, projection)) = shot else {
         return;
     };
-    let layers = source.map_or_else(RenderLayers::default, |source| {
-        RenderLayers::layer(source.layer())
-    });
-    // Для этих режимов не нужны таблицы цветов Bevy.
-    let tonemapping = if *view == View::Menu {
+    let layers = match source {
+        Some(Source::Ship | Source::Location) if landed => {
+            RenderLayers::layer(Source::Ship.layer()).with(Source::Location.layer())
+        }
+        Some(Source::Location) => {
+            RenderLayers::layer(Source::Location.layer()).with(LANDED_HULL_LAYER)
+        }
+        Some(source) => RenderLayers::layer(source.layer()),
+        None => RenderLayers::default(),
+    };
+    // У соединённых локаций одна цветопередача на всём пути.
+    let tonemapping = if *view == View::Menu || (on_surface && blizzard && !landed) {
         Tonemapping::None
     } else {
         Tonemapping::ReinhardLuminance
@@ -510,6 +610,26 @@ fn advance_location(
         && let Ok((scene, storage)) = scenes.get(session.scene)
         && let Some(interior) = scene.interior()
     {
+        if let Some(crossing) = &mut session.crossing {
+            let frame = crossing.advance(time.delta());
+            if let Ok((mut camera, mut projection)) = cameras.get_mut(target.camera) {
+                camera.set_if_neq(if frame.finished {
+                    session.pose
+                } else {
+                    frame.pose
+                });
+                *projection = Projection::Perspective(frame.lens);
+            }
+            for (panel, mut transform) in &mut panels {
+                if panel.door == OUTER_DOOR {
+                    transform.translation = panel.closed.lerp(panel.open, crossing.opening);
+                }
+            }
+            if frame.finished {
+                session.crossing = None;
+            }
+            return;
+        }
         if !session.inventory.has_power() {
             return;
         }
@@ -545,6 +665,51 @@ fn advance_location(
         if transform.translation != translation {
             transform.translation = translation;
         }
+    }
+}
+
+fn animate_airlock_effects(
+    player: Res<LocationPlayer>,
+    time: Res<Time>,
+    mut lights: Query<&mut PointLight, With<blender_scene::AirlockEffect>>,
+    signals: Query<&MeshMaterial3d<StandardMaterial>, With<blender_scene::AirlockEffect>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut mist: Query<(&storm::ThresholdMist, &mut Transform, &mut Visibility)>,
+) {
+    let crossing = player
+        .0
+        .as_ref()
+        .and_then(|session| session.crossing.as_ref());
+    let opening = crossing.map_or(0.0, |passage| passage.opening);
+    for mut light in &mut lights {
+        let intensity = 12_000.0 * opening;
+        if light.intensity != intensity {
+            light.intensity = intensity;
+        }
+    }
+    let color = if crossing.is_some() {
+        LinearRgba::rgb(0.02, 1.5, 0.68)
+    } else {
+        LinearRgba::rgb(1.4, 0.16, 0.01)
+    };
+    for signal in &signals {
+        if materials.get(signal).is_some_and(|m| m.emissive != color)
+            && let Some(mut material) = materials.get_mut(signal)
+        {
+            material.emissive = color;
+            material.base_color = Color::BLACK;
+        }
+    }
+    for (offset, mut pose, mut visible) in &mut mist {
+        if opening <= 0.01 {
+            visible.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        let t = (time.elapsed_secs() * 0.85 + offset.0).fract();
+        let strength = opening * (t * std::f32::consts::PI).sin();
+        pose.translation = Vec3::new(0.35 - t * 0.7, 0.11, -0.75 + t * 1.55);
+        pose.scale = Vec3::new(1.25, 0.45, 1.0) * strength.max(0.001);
+        visible.set_if_neq(Visibility::Inherited);
     }
 }
 

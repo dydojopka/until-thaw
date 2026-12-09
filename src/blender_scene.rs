@@ -4,16 +4,17 @@ use bevy::{
     asset::{LoadState, RecursiveDependencyLoadState},
     camera::visibility::RenderLayers,
     ecs::system::SystemParam,
-    gltf::{GltfAssetLabel, GltfLoaderSettings},
+    gltf::{GltfAssetLabel, GltfLoaderSettings, GltfMeshName},
     image::ImageSamplerDescriptor,
     prelude::*,
     transform::helper::TransformHelper,
     world_serialization::{WorldAsset, WorldInstanceReady},
 };
 
-use crate::{inventory::Item, menu, render::View, ship};
+use crate::{inventory::Item, menu, render::View, ship, storm};
 
 pub const MENU_LAYER: usize = 1;
+pub const LANDED_HULL_LAYER: usize = 5;
 
 #[derive(Clone, Copy, Component, PartialEq, Eq)]
 pub enum Source {
@@ -75,6 +76,9 @@ pub struct StorageScene {
 pub struct DiskModelReady;
 
 #[derive(Component)]
+pub struct AirlockEffect;
+
+#[derive(Component)]
 pub struct DoorPanel {
     pub scene: Entity,
     pub door: String,
@@ -92,6 +96,8 @@ pub struct InspectionPivot {
 pub enum Scene {
     Loading,
     Ready {
+        blizzard: bool,
+        landing: Option<Transform>,
         overview: Shot,
         interior: Option<Box<ship::Interior>>,
     },
@@ -115,33 +121,75 @@ fn load(
     mut commands: Commands,
     server: Res<AssetServer>,
     view: Res<View>,
-    roots: Query<&Source>,
+    roots: Query<(&Source, &Scene)>,
     location: Option<Res<LocationAsset>>,
 ) {
-    if !view.is_changed() {
-        return;
-    }
-    let Some(source) = view.source() else {
+    let Some(mut source) = view.source() else {
         return;
     };
-    if roots.iter().any(|root| *root == source) {
+    if source == Source::Location
+        && roots.iter().any(|(kind, scene)| {
+            *kind == Source::Location
+                && matches!(
+                    scene,
+                    Scene::Ready {
+                        landing: Some(_),
+                        ..
+                    }
+                )
+        })
+    {
+        source = Source::Ship;
+    }
+    if roots.iter().any(|(root, _)| *root == source) {
         return;
+    }
+    let mut placement = Transform::IDENTITY;
+    if source == Source::Ship {
+        // Сначала считываем место посадки из той же сцены, которую робот увидит за шлюзом.
+        match roots
+            .iter()
+            .find_map(|(root, scene)| (*root == Source::Location).then_some(scene))
+        {
+            None => {
+                spawn_scene(
+                    &mut commands,
+                    &server,
+                    Source::Location,
+                    "models/locations/surface.glb",
+                    Transform::IDENTITY,
+                );
+                return;
+            }
+            Some(Scene::Loading) => return,
+            Some(Scene::Ready { landing, .. }) => placement = landing.unwrap_or_default(),
+            Some(Scene::Unavailable) => {}
+        }
     }
     let path = match source {
         Source::Menu => "models/menu.glb".to_owned(),
         Source::Ship => "models/ship.glb".to_owned(),
         Source::Inventory => "models/inventory.glb".to_owned(),
         Source::Location => {
-            let Some(location) = location else {
-                commands.spawn((source, Scene::Unavailable));
-                return;
-            };
-            format!("models/locations/{}.glb", location.0)
+            let name = location
+                .as_deref()
+                .map_or("surface", |asset| asset.0.as_str());
+            format!("models/locations/{name}.glb")
         }
     };
-    let handle = load_model(&server, path);
+    spawn_scene(&mut commands, &server, source, path, placement);
+}
+
+fn spawn_scene(
+    commands: &mut Commands,
+    server: &AssetServer,
+    source: Source,
+    path: impl Into<bevy::asset::AssetPath<'static>>,
+    placement: Transform,
+) {
+    let handle = load_model(server, path);
     commands
-        .spawn((source, Scene::Loading, WorldAssetRoot(handle)))
+        .spawn((source, Scene::Loading, placement, WorldAssetRoot(handle)))
         .observe(prepare);
 }
 
@@ -178,6 +226,8 @@ struct SceneNodes<'w, 's> {
     names: Query<'w, 's, &'static Name>,
     locals: Query<'w, 's, &'static Transform>,
     transforms: TransformHelper<'w, 's>,
+    mesh_handles: Query<'w, 's, (&'static Mesh3d, &'static GltfMeshName)>,
+    meshes: Res<'w, Assets<Mesh>>,
 }
 
 fn prepare(
@@ -200,6 +250,9 @@ fn prepare(
     let mut overview = None;
     let mut player_camera = None;
     let mut anchor = None;
+    let mut wind = None;
+    let mut shelter = None;
+    let mut landing = None;
     let mut equipment_shots = EquipmentShots::default();
     let mut disk_seat = None;
     let mut storage_lid = None;
@@ -217,8 +270,37 @@ fn prepare(
         if name == anchor_name {
             anchor = Some(entity);
         }
+        if *source == Source::Location {
+            if name.starts_with("WalkGrid_Surface_") {
+                commands.entity(entity).insert(Visibility::Hidden);
+            }
+            match name {
+                "BlizzardWind" => {
+                    wind = nodes
+                        .transforms
+                        .compute_global_transform(entity)
+                        .ok()
+                        .map(|pose| pose.rotation() * Vec3::X);
+                }
+                "BlizzardShelter" => {
+                    shelter = nodes.transforms.compute_global_transform(entity).ok();
+                }
+                "LandingSite" => landing = Some(entity),
+                _ => {}
+            }
+        }
         if *source == Source::Ship {
             match name {
+                "AirlockExterior" => {
+                    commands.run_system_cached_with(storm::prepare_threshold, entity);
+                }
+                "AirlockSignal" | "AirlockSpill" => {
+                    // Импортёр glTF может размещать свет и примитивы на дочерних сущностях.
+                    commands.entity(entity).insert(AirlockEffect);
+                    for child in nodes.children.iter_descendants(entity) {
+                        commands.entity(child).insert(AirlockEffect);
+                    }
+                }
                 "CassetteInsert" => disk_seat = Some(entity),
                 "CargoChestLid" => {
                     storage_lid = nodes
@@ -280,6 +362,19 @@ fn prepare(
         *scene = Scene::Unavailable;
         return;
     }
+    let landing = landing.and_then(|site| {
+        let pose = nodes.transforms.compute_global_transform(site).ok()?;
+        // Запасной корпус для поверхности, если полный корабль недоступен.
+        for entity in nodes.children.iter_descendants(site) {
+            commands
+                .entity(entity)
+                .insert(RenderLayers::layer(LANDED_HULL_LAYER));
+        }
+        Some(pose.compute_transform())
+    });
+    if let Some(wind) = wind {
+        commands.run_system_cached_with(storm::prepare, (wind, shelter));
+    }
     if matches!(*source, Source::Menu) {
         commands.run_system_cached_with(
             menu::prepare,
@@ -329,6 +424,8 @@ fn prepare(
         commands.entity(event.entity).insert(equipment_shots);
     }
     *scene = Scene::Ready {
+        blizzard: wind.is_some(),
+        landing,
         overview,
         interior: interior.map(Box::new),
     };
@@ -419,12 +516,38 @@ fn build_interior(
     projection: PerspectiveProjection,
 ) -> Option<ship::Interior> {
     let root = nodes.transforms.compute_global_transform(anchor).ok()?;
+    // На большой карте вершины участков заменяют сотни тысяч отдельных узлов GLB.
+    let mut surface = Vec::new();
+    for entity in nodes.children.iter_descendants(anchor) {
+        let Ok((handle, name)) = nodes.mesh_handles.get(entity) else {
+            continue;
+        };
+        if !name.0.starts_with("WalkGrid_Surface_") {
+            continue;
+        }
+        let mesh = nodes.meshes.get(handle)?;
+        if mesh.primitive_topology() != bevy::mesh::PrimitiveTopology::PointList {
+            continue;
+        }
+        let transform = nodes
+            .transforms
+            .compute_global_transform(entity)
+            .ok()?
+            .reparented_to(&root);
+        let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
+        surface.extend(
+            positions
+                .iter()
+                .map(|p| transform.transform_point(Vec3::from(*p))),
+        );
+    }
     let markers = nodes
         .children
         .iter_descendants(anchor)
         .filter_map(|entity| {
             let name = nodes.names.get(entity).ok()?.as_str();
-            if !name.starts_with("Position_")
+            if !matches!(name, "BoardingPoint" | "RampHinge" | "RampFoot")
+                && !name.starts_with("Position_")
                 && !name.starts_with("Door_")
                 && !name.starts_with("Passage_")
                 && !name.starts_with("RoomView_")
@@ -433,7 +556,13 @@ fn build_interior(
             }
             let global = nodes.transforms.compute_global_transform(entity).ok()?;
             Some((name.to_owned(), global.reparented_to(&root)))
-        });
+        })
+        .chain(surface.into_iter().enumerate().map(|(i, center)| {
+            (
+                format!("Position_Surface_{i}"),
+                Transform::from_translation(center),
+            )
+        }));
     ship::Interior::new(
         root.compute_transform(),
         camera.reparented_to(&root),

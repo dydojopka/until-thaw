@@ -48,6 +48,7 @@ pub struct SettingsStrings {
 
 #[derive(Deserialize)]
 pub struct ShipStrings {
+    pub disembark: String,
     pub scene_unavailable: String,
     pub interior_unavailable: String,
 }

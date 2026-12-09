@@ -8,6 +8,7 @@ mod render;
 mod scene;
 mod ship;
 mod storage;
+mod storm;
 mod terminal;
 
 use std::{

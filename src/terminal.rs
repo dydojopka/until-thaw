@@ -175,7 +175,13 @@ fn display_loop(
                     }
                     continue;
                 }
-                let location_action = if matches!(screen, Screen::Ship | Screen::Location) {
+                let location_action = if screen == Screen::Location
+                    && key.kind == KeyEventKind::Repeat
+                    && !key.modifiers.contains(KeyModifiers::SHIFT)
+                {
+                    ship_action(KeyEvent::new(key.code, key.modifiers))
+                        .filter(|action| matches!(action, Action::Forward | Action::Backward))
+                } else if matches!(screen, Screen::Ship | Screen::Location) {
                     ship_action(key)
                 } else {
                     None
@@ -210,7 +216,7 @@ fn display_loop(
                 let previous_view = screen.render_view(renderer, &inventory, &storage);
                 let next_screen = match (screen, key.code) {
                     (Screen::Ship | Screen::Location, KeyCode::Tab)
-                        if renderer.inventory().is_some() && !renderer.close_up_moving() =>
+                        if renderer.location_view().is_some() && !renderer.close_up_moving() =>
                     {
                         inventory_return = screen;
                         inventory.reset_inspection();
@@ -328,6 +334,7 @@ fn display_loop(
                     }
                     (Screen::Ship | Screen::Location, code)
                         if !renderer.close_up_moving()
+                            && renderer.location_view().is_some()
                             && renderer
                                 .inventory()
                                 .is_some_and(|inventory| inventory.has_power())
@@ -337,7 +344,14 @@ fn display_loop(
                     {
                         let size = terminal.size()?;
                         if fits(size.width, size.height) {
-                            if let Some(action) = location_action {
+                            if screen == Screen::Location
+                                && location_action == Some(Action::Interact)
+                                && renderer
+                                    .location_view()
+                                    .is_some_and(|(map, movement)| movement.can_board(map))
+                            {
+                                Some(Screen::Ship)
+                            } else if let Some(action) = location_action {
                                 renderer.location_action(action);
                                 None
                             } else if screen == Screen::Ship
@@ -347,8 +361,7 @@ fn display_loop(
                                 renderer.open_storage();
                                 None
                             } else if let Some(dialog) = &mut room_dialog {
-                                dialog.handle_key(code);
-                                None
+                                dialog.handle_key(code).then_some(Screen::Location)
                             } else {
                                 dialog::choice_index(code)
                                     .and_then(|index| renderer.equipment_choices().nth(index))
@@ -367,7 +380,9 @@ fn display_loop(
                 let next_view = next.render_view(renderer, &inventory, &storage);
                 if previous_view != next_view {
                     renderer.set_view(next_view);
-                    if !previous_view.close_up_transition(next_view) {
+                    if !previous_view.close_up_transition(next_view)
+                        && !previous_view.crosses_airlock(next_view)
+                    {
                         deadline = Instant::now();
                         last_tick = None;
                         last_readback = deadline;
@@ -401,6 +416,9 @@ fn display_loop(
                 pixels = Some(frame);
                 has_new_frame = true;
             }
+            if renderer.scene_unavailable() {
+                pixels = None;
+            }
             if matches!(screen, Screen::Ship | Screen::Location)
                 && pixels.is_some()
                 && !renderer.close_up_moving()
@@ -410,6 +428,14 @@ fn display_loop(
                     ship_screen::active_room(renderer, strings),
                     delta,
                 );
+                if screen == Screen::Ship
+                    && let Some(dialog) = &mut room_dialog
+                {
+                    dialog.disembark = renderer
+                        .location_view()
+                        .is_some_and(|(map, movement)| movement.fixed_room(map) == Some("Airlock"))
+                        .then_some(strings.ship.disembark.as_str());
+                }
             }
             let view = screen.render_view(renderer, &inventory, &storage);
             if now.saturating_duration_since(last_readback) >= FRAME_TIMEOUT

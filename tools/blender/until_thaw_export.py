@@ -11,7 +11,7 @@ from mathutils import Matrix
 bl_info = {
     "name": "Until Thaw — экспорт сцен",
     "author": "Until Thaw",
-    "version": (1, 4, 0),
+    "version": (1, 5, 0),
     "blender": (4, 2, 0),
     "category": "Import-Export",
 }
@@ -68,6 +68,7 @@ def write_glb(output, *, apply, include_shot=True):
             export_cameras=include_shot,
             export_lights=include_shot,
             export_animations=False,
+            use_mesh_vertices=output.name == "surface.glb",
             export_apply=apply,
         )
         if result != {"FINISHED"} or not exported.is_file():

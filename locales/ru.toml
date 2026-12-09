@@ -32,6 +32,7 @@ load_error = "Не удалось прочитать settings.json. Исполь
 save_error = "Не удалось сохранить settings.json. {error}"
 
 [ship]
+disembark = "Выйти на поверхность"
 scene_unavailable = "Не удалось загрузить корабль. Проверьте assets/models/ship.glb."
 interior_unavailable = "Не удалось открыть палубу. Проверьте разметку и экспорт ship.blend."
 
