@@ -38,6 +38,22 @@ impl Source {
 #[derive(Resource)]
 pub struct LocationAsset(pub String);
 
+#[derive(Resource)]
+pub struct RadarSurface {
+    pub scene: Entity,
+    pub origin: IVec2,
+    pub survey: Option<SurveyArea>,
+}
+
+pub struct SurveyArea {
+    pub sites: Vec<SurveySite>,
+}
+
+pub struct SurveySite {
+    pub id: char,
+    pub cell: IVec2,
+}
+
 pub struct Shot {
     pub camera: Transform,
     pub projection: PerspectiveProjection,
@@ -53,6 +69,7 @@ pub struct RackScene {
 pub struct EquipmentShots {
     rack: Option<Shot>,
     computer: Option<Shot>,
+    radar: Option<Shot>,
 }
 
 impl EquipmentShots {
@@ -60,6 +77,7 @@ impl EquipmentShots {
         match equipment {
             ship::Equipment::Rack => self.rack.as_ref(),
             ship::Equipment::Computer => self.computer.as_ref(),
+            ship::Equipment::Radar => self.radar.as_ref(),
         }
     }
 }
@@ -253,6 +271,7 @@ fn prepare(
     let mut wind = None;
     let mut shelter = None;
     let mut landing = None;
+    let mut survey_sites = Vec::new();
     let mut equipment_shots = EquipmentShots::default();
     let mut disk_seat = None;
     let mut storage_lid = None;
@@ -286,7 +305,14 @@ fn prepare(
                     shelter = nodes.transforms.compute_global_transform(entity).ok();
                 }
                 "LandingSite" => landing = Some(entity),
-                _ => {}
+                _ => {
+                    if let Some(id) = name.strip_prefix("ResearchSite_")
+                        && id.len() == 1
+                        && let Some(id) = id.chars().find(char::is_ascii_uppercase)
+                    {
+                        survey_sites.push((id, entity));
+                    }
+                }
             }
         }
         if *source == Source::Ship {
@@ -337,6 +363,7 @@ fn prepare(
                     let shot = match name {
                         "CassetteDetailCamera" => Some(&mut equipment_shots.rack),
                         "CommunicationsComputerCamera" => Some(&mut equipment_shots.computer),
+                        "FlightDeckRadarCamera" => Some(&mut equipment_shots.radar),
                         "RoomView_Storage" => {
                             storage_fov = Some(projection.fov);
                             None
@@ -391,6 +418,32 @@ fn prepare(
         .and_then(|(camera, projection)| build_interior(&nodes, anchor, camera, projection));
     if interior.is_some() {
         prepare_doors(&mut commands, &nodes, anchor, event.entity);
+    }
+    if let (Source::Location, Some(landing), Some(interior)) = (*source, landing, &interior) {
+        let origin = interior.nearest_map_cell(landing.translation);
+        let cell_of = |entity| {
+            let pose = nodes.transforms.compute_global_transform(entity).ok()?;
+            Some(interior.nearest_map_cell(pose.translation()))
+        };
+        let survey = {
+            survey_sites.sort_unstable_by_key(|&(id, _)| id);
+            let mut sites: Vec<SurveySite> = Vec::new();
+            for (id, entity) in survey_sites {
+                if let Some(cell) = cell_of(entity)
+                    && cell != origin
+                    && interior.has_cell(cell)
+                    && !sites.iter().any(|site| site.id == id || site.cell == cell)
+                {
+                    sites.push(SurveySite { id, cell });
+                }
+            }
+            (!sites.is_empty()).then_some(SurveyArea { sites })
+        };
+        commands.insert_resource(RadarSurface {
+            scene: event.entity,
+            origin,
+            survey,
+        });
     }
     if let (Some((lid, lid_closed)), Some(lid_open), Some(fov)) =
         (storage_lid, storage_lid_open, storage_fov)

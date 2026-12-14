@@ -4,6 +4,7 @@ mod dialog;
 mod inventory_screen;
 mod menu;
 mod minimap;
+mod radar_screen;
 mod robot_integrity;
 mod settings_screen;
 mod ship_screen;
@@ -31,8 +32,9 @@ use crate::{
 };
 
 use computer_screen::ComputerScreen;
-use dialog::RoomDialog;
+use dialog::{RoomChoice, RoomDialog};
 use inventory_screen::{InspectionFrame, InventoryScreen, LeftPanel};
+use radar_screen::{RadarMode, RadarScreen};
 use storage_screen::StorageScreen;
 
 const MIN_COLUMNS: u16 = 120;
@@ -78,6 +80,8 @@ enum Screen {
     Rack,
     ComputerApproach,
     Computer,
+    RadarApproach(RadarMode),
+    Radar,
     ShipPreview,
     Location,
     Inventory,
@@ -92,6 +96,7 @@ impl Screen {
             Self::Ship => View::Ship,
             Self::Rack => View::CloseUp(Equipment::Rack),
             Self::ComputerApproach | Self::Computer => View::CloseUp(Equipment::Computer),
+            Self::RadarApproach(_) | Self::Radar => View::CloseUp(Equipment::Radar),
             Self::ShipPreview => View::ShipPreview,
             Self::Location => View::Location,
             Self::Inventory | Self::Storage => View::Inventory(item),
@@ -134,6 +139,7 @@ fn display_loop(
         View::Ship => Screen::Ship,
         View::CloseUp(Equipment::Rack) => Screen::Rack,
         View::CloseUp(Equipment::Computer) => Screen::ComputerApproach,
+        View::CloseUp(Equipment::Radar) => Screen::RadarApproach(RadarMode::Map),
         View::ShipPreview => Screen::ShipPreview,
         View::Location => Screen::Location,
         View::Inventory(_) => Screen::Inventory,
@@ -159,6 +165,7 @@ fn display_loop(
     let mut pixels = None;
     let mut room_dialog: Option<RoomDialog<'_>> = None;
     let mut computer = ComputerScreen::default();
+    let mut radar = RadarScreen::default();
     let mut inventory = InventoryScreen::default();
     let mut storage = StorageScreen::default();
     let mut inventory_return = screen;
@@ -172,6 +179,17 @@ fn display_loop(
                             && matches!(key.code, KeyCode::Char(_) | KeyCode::Backspace))
                     {
                         computer.handle_key(key, &strings.computer);
+                    }
+                    continue;
+                }
+                if screen == Screen::Radar && (key.code != KeyCode::Esc || radar.editing()) {
+                    if let Some(map) = renderer.radar_map() {
+                        let size = terminal.size()?;
+                        if (fits(size.width, size.height) || key.code == KeyCode::Esc)
+                            && let Some(cell) = radar.handle_key(key, map)
+                        {
+                            renderer.set_radar_waypoint(cell);
+                        }
                     }
                     continue;
                 }
@@ -200,6 +218,8 @@ fn display_loop(
                         Screen::Rack
                             | Screen::ComputerApproach
                             | Screen::Computer
+                            | Screen::RadarApproach(_)
+                            | Screen::Radar
                             | Screen::Inventory
                             | Screen::Storage
                     ) || storage_moving);
@@ -276,9 +296,13 @@ fn display_loop(
                             Some(Screen::Ship)
                         }
                     }
-                    (Screen::ComputerApproach | Screen::Computer, KeyCode::Esc) => {
-                        Some(Screen::Ship)
-                    }
+                    (
+                        Screen::ComputerApproach
+                        | Screen::Computer
+                        | Screen::RadarApproach(_)
+                        | Screen::Radar,
+                        KeyCode::Esc,
+                    ) => Some(Screen::Ship),
                     (_, KeyCode::Esc) if back_to_menu => Some(Screen::Menu),
                     (Screen::Menu, KeyCode::Up) => {
                         selection = selection.previous();
@@ -291,6 +315,7 @@ fn display_loop(
                     (Screen::Menu, KeyCode::Enter) => match selection {
                         menu::Selection::Ship => {
                             inventory = InventoryScreen::default();
+                            radar = RadarScreen::default();
                             Some(Screen::Ship)
                         }
                         menu::Selection::Stage => Some(Screen::Stage),
@@ -361,13 +386,18 @@ fn display_loop(
                                 renderer.open_storage();
                                 None
                             } else if let Some(dialog) = &mut room_dialog {
-                                dialog.handle_key(code).then_some(Screen::Location)
+                                dialog.handle_key(code).map(|choice| match choice {
+                                    RoomChoice::Disembark => Screen::Location,
+                                    RoomChoice::Radar => Screen::RadarApproach(RadarMode::Map),
+                                    RoomChoice::Survey => Screen::RadarApproach(RadarMode::Survey),
+                                })
                             } else {
                                 dialog::choice_index(code)
                                     .and_then(|index| renderer.equipment_choices().nth(index))
                                     .map(|equipment| match equipment {
                                         Equipment::Rack => Screen::Rack,
                                         Equipment::Computer => Screen::ComputerApproach,
+                                        Equipment::Radar => Screen::RadarApproach(RadarMode::Map),
                                     })
                             }
                         } else {
@@ -401,9 +431,9 @@ fn display_loop(
         let now = Instant::now();
         let size = terminal.size()?;
         let mut has_new_frame = false;
-        let computer_camera_arrived =
-            screen == Screen::ComputerApproach && !renderer.close_up_moving();
-        if fits(size.width, size.height) && screen != Screen::Computer {
+        let camera_arrived = matches!(screen, Screen::ComputerApproach | Screen::RadarApproach(_))
+            && !renderer.close_up_moving();
+        if fits(size.width, size.height) && !matches!(screen, Screen::Computer | Screen::Radar) {
             deadline = now + frame_interval;
             let delta = last_tick
                 .replace(now)
@@ -431,10 +461,7 @@ fn display_loop(
                 if screen == Screen::Ship
                     && let Some(dialog) = &mut room_dialog
                 {
-                    dialog.disembark = renderer
-                        .location_view()
-                        .is_some_and(|(map, movement)| movement.fixed_room(map) == Some("Airlock"))
-                        .then_some(strings.ship.disembark.as_str());
+                    dialog.extra_choices = ship_screen::room_choices(renderer, strings, &radar);
                 }
             }
             let view = screen.render_view(renderer, &inventory, &storage);
@@ -506,9 +533,15 @@ fn display_loop(
                         }
                     }
                     Screen::Computer => computer.draw(frame, &strings.computer),
+                    Screen::Radar => {
+                        if let Some(map) = renderer.radar_map() {
+                            radar.draw(frame, map, &strings.radar);
+                        }
+                    }
                     Screen::Ship
                     | Screen::Rack
                     | Screen::ComputerApproach
+                    | Screen::RadarApproach(_)
                     | Screen::ShipPreview
                     | Screen::Location => {
                         ship_screen::draw(
@@ -569,12 +602,23 @@ fn display_loop(
         })?;
         rate.record(shown, Instant::now());
         // Показываем крупный план монитора перед переключением на его 2D-интерфейс.
-        if computer_camera_arrived && shown {
-            let disk_present = renderer
-                .rack()
-                .is_some_and(|(rack, _)| matches!(rack, Rack::Seated(_)));
-            computer.open(disk_present);
-            screen = Screen::Computer;
+        if camera_arrived && shown {
+            match screen {
+                Screen::ComputerApproach => {
+                    let disk_present = renderer
+                        .rack()
+                        .is_some_and(|(rack, _)| matches!(rack, Rack::Seated(_)));
+                    computer.open(disk_present);
+                    screen = Screen::Computer;
+                }
+                Screen::RadarApproach(mode) => {
+                    if let Some(map) = renderer.radar_map() {
+                        radar.open(map.origin, mode);
+                        screen = Screen::Radar;
+                    }
+                }
+                _ => {}
+            }
             deadline = Instant::now();
         }
         // Сначала показываем кадр с открытой крышкой, затем переключаемся на осмотр предметов.

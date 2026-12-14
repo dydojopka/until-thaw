@@ -20,7 +20,14 @@ const LETTER_INTERVAL: Duration = Duration::from_millis(26);
 pub(super) struct RoomDialog<'a> {
     room: &'a RoomStrings,
     playback: Option<Playback<'a>>,
-    pub disembark: Option<&'a str>,
+    pub extra_choices: [Option<(&'a str, RoomChoice)>; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RoomChoice {
+    Disembark,
+    Radar,
+    Survey,
 }
 
 struct Playback<'a> {
@@ -79,12 +86,12 @@ impl<'a> RoomDialog<'a> {
             *current = Some(Self {
                 room,
                 playback: Playback::start(&room.dialogue),
-                disembark: None,
+                extra_choices: [None; 2],
             });
         }
     }
 
-    pub(super) fn handle_key(&mut self, key: KeyCode) -> bool {
+    pub(super) fn handle_key(&mut self, key: KeyCode) -> Option<RoomChoice> {
         match key {
             KeyCode::Char(' ') | KeyCode::Enter => {
                 if let Some(playback) = &mut self.playback {
@@ -96,16 +103,24 @@ impl<'a> RoomDialog<'a> {
                 }
             }
             _ if self.playback.is_none() => {
-                if self.disembark.is_some() && choice_index(key) == Some(self.room.actions.len()) {
-                    return true;
+                let index = choice_index(key)?;
+                if let Some(extra) = index.checked_sub(self.room.actions.len()) {
+                    return self
+                        .extra_choices
+                        .iter()
+                        .flatten()
+                        .nth(extra)
+                        .map(|&(_, choice)| choice);
                 }
-                self.playback = choice_index(key)
-                    .and_then(|index| self.room.actions.get(index))
+                self.playback = self
+                    .room
+                    .actions
+                    .get(index)
                     .and_then(|choice| Playback::start(choice.result.pages()));
             }
             _ => {}
         }
-        false
+        None
     }
 
     pub(super) fn draw(&self, frame: &mut Frame) {
@@ -114,7 +129,7 @@ impl<'a> RoomDialog<'a> {
             .actions
             .iter()
             .map(|action| action.label.as_str())
-            .chain(self.disembark)
+            .chain(self.extra_choices.iter().flatten().map(|&(label, _)| label))
             .take(MAX_CHOICES)
             .collect();
         if options.is_empty() && self.playback.is_none() {
@@ -215,11 +230,14 @@ mod tests {
         let mut dialog = None;
         RoomDialog::update(&mut dialog, Some(&room), Duration::ZERO);
         let state = dialog.as_mut().ok_or("missing dialogue")?;
-        assert!(!state.handle_key(KeyCode::Char('3')));
-        state.disembark = Some("Выйти");
-        assert!(state.handle_key(KeyCode::Char('3')));
+        assert_eq!(state.handle_key(KeyCode::Char('3')), None);
+        state.extra_choices[0] = Some(("Выйти", RoomChoice::Disembark));
+        assert_eq!(
+            state.handle_key(KeyCode::Char('3')),
+            Some(RoomChoice::Disembark)
+        );
         state.handle_key(KeyCode::Char('1'));
-        assert!(!state.handle_key(KeyCode::Char('3')));
+        assert_eq!(state.handle_key(KeyCode::Char('3')), None);
         assert_eq!(
             state.playback.as_ref().map(Playback::visible),
             Some(("е́", false))

@@ -16,7 +16,7 @@ use std::{path::Path, time::Duration};
 use crate::{
     blender_scene::{
         self, DiskModelReady, DoorPanel, EquipmentShots, InspectionPivot, LANDED_HULL_LAYER,
-        LocationAsset, RackScene, Scene, Source, StorageScene,
+        LocationAsset, RackScene, RadarSurface, Scene, Source, StorageScene, SurveyArea,
     },
     inventory::{Inventory, Item},
     menu,
@@ -94,6 +94,15 @@ struct LocationSession {
     rack: Rack,
     focus: CameraFocus,
     storage: Storage,
+    radar_waypoint: Option<IVec2>,
+}
+
+#[derive(Clone, Copy)]
+pub struct RadarView<'a> {
+    pub terrain: &'a ship::Interior,
+    pub origin: IVec2,
+    pub survey: Option<&'a SurveyArea>,
+    pub waypoint: Option<IVec2>,
 }
 
 #[derive(Default)]
@@ -254,6 +263,28 @@ impl Renderer {
         Some((interior, &session.movement))
     }
 
+    pub fn radar_map(&self) -> Option<RadarView<'_>> {
+        let world = self.app.world();
+        let surface = world.get_resource::<RadarSurface>()?;
+        Some(RadarView {
+            terrain: world.get::<Scene>(surface.scene)?.interior()?,
+            origin: surface.origin,
+            survey: surface.survey.as_ref(),
+            waypoint: self.radar_waypoint(),
+        })
+    }
+
+    pub fn radar_waypoint(&self) -> Option<IVec2> {
+        let session = self.app.world().resource::<LocationPlayer>().0.as_ref()?;
+        session.radar_waypoint
+    }
+
+    pub fn set_radar_waypoint(&mut self, cell: IVec2) {
+        if let Some(session) = &mut self.app.world_mut().resource_mut::<LocationPlayer>().0 {
+            session.radar_waypoint = Some(cell);
+        }
+    }
+
     pub fn inventory(&self) -> Option<&Inventory> {
         let session = self.app.world().resource::<LocationPlayer>().0.as_ref()?;
         Some(&session.inventory)
@@ -271,7 +302,7 @@ impl Renderer {
             .filter(|&equipment| self.can_open_equipment(equipment))
     }
 
-    fn can_open_equipment(&self, equipment: Equipment) -> bool {
+    pub fn can_open_equipment(&self, equipment: Equipment) -> bool {
         let world = self.app.world();
         let Some(session) = &world.resource::<LocationPlayer>().0 else {
             return false;
@@ -281,7 +312,7 @@ impl Renderer {
             && self
                 .location_view()
                 .and_then(|(interior, movement)| movement.fixed_room(interior))
-                == Some(ship::COMMUNICATIONS_ROOM)
+                == Some(equipment.room())
             && world
                 .get::<EquipmentShots>(session.scene)
                 .and_then(|shots| shots.get(equipment))
@@ -290,6 +321,7 @@ impl Renderer {
                 || world
                     .get::<RackScene>(session.scene)
                     .is_some_and(|rack| world.get::<DiskModelReady>(rack.disk).is_some()))
+            && (equipment != Equipment::Radar || self.radar_map().is_some())
     }
 
     pub fn close_up_moving(&self) -> bool {
@@ -494,6 +526,7 @@ fn switch_view(
                         rack: Rack::default(),
                         focus: CameraFocus::default(),
                         storage: Storage::default(),
+                        radar_waypoint: None,
                     });
                     // Через шлюз переходит тот же робот со своим зарядом, грузом и состоянием корабля.
                     if session.scene != entity {
@@ -834,11 +867,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn either_close_up_reverses_towards_the_room_with_the_same_equipment() {
+    fn close_up_reverses_towards_the_room_with_the_same_equipment() {
         let mut focus = CameraFocus::default();
         let quarter = CLOSE_UP_TIME / 4;
         assert_eq!(focus.advance(View::Ship, quarter), None);
-        for equipment in [Equipment::Rack, Equipment::Computer] {
+        for equipment in [Equipment::Rack, Equipment::Computer, Equipment::Radar] {
             let view = View::CloseUp(equipment);
             let approaching = focus.advance(view, quarter);
             assert!(approaching.is_some_and(|(target, progress)| {

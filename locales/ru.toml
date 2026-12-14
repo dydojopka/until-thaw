@@ -171,6 +171,43 @@ output = """
 /dev/mmcblk0   диск      только чтение
 /dev/rack0     кассета   {disk}"""
 
+[radar]
+name = "Радар местности"
+cell = "Ячейка"
+mark = "Метка"
+distance = "Расстояние от корабля"
+distance_value = "{metres},{tenths} м"
+coordinates = "Смещение в клетках"
+coordinate_value = "X {x}    Y {y}"
+terrain = "Проходимость"
+ship = "Корабль"
+walkable = "Доступна"
+blocked = "Непроходима"
+editing = "Ввод метки"
+invalid_symbol = "Символ недопустим"
+points = "Ключевые точки"
+base = "База"
+waypoint = "Цель · {coordinates}"
+no_waypoint = "Цель не выбрана"
+
+[radar.survey]
+name = "Поиск точек установки"
+site = "Точка установки {id}"
+readings = "Дальность от корабля"
+comparison = "{expected} / {actual}"
+progress = "Найдено {found} из {total}"
+mismatch = "Точка в другой клетке"
+found = "Точка установки {id} найдена"
+complete = "Поиск завершён"
+
+[radar.survey.site_names]
+A = "Alpha"
+B = "Beta"
+C = "Charlie"
+D = "Delta"
+E = "Echo"
+F = "Foxtrot"
+
 [storage]
 title = "Склад"
 open = "Открыть"

@@ -10,7 +10,7 @@ use crate::ship::{Interior, Player};
 
 use super::theme;
 
-const TILE_WIDTH: u16 = 3;
+pub(super) const TILE_WIDTH: u16 = 3;
 const MAP_SIZE: u16 = 5;
 pub(super) const PANEL_WIDTH: u16 = MAP_SIZE * TILE_WIDTH + 2;
 const PANEL_HEIGHT: u16 = MAP_SIZE + 2;

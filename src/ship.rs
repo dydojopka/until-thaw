@@ -5,8 +5,9 @@ use bevy::prelude::*;
 pub mod airlock;
 
 pub const COMMUNICATIONS_ROOM: &str = "Communications";
+pub const FLIGHT_DECK_ROOM: &str = "FlightDeck";
 
-const CELL_SIZE: f32 = 2.4;
+pub const CELL_SIZE: f32 = 2.4;
 const MARKER_TOLERANCE: f32 = 0.05;
 const MAX_SURFACE_RISE: f32 = 0.9;
 const STEP_DURATION: Duration = Duration::from_millis(280);
@@ -32,6 +33,16 @@ pub enum Action {
 pub enum Equipment {
     Rack,
     Computer,
+    Radar,
+}
+
+impl Equipment {
+    pub fn room(self) -> &'static str {
+        match self {
+            Self::Rack | Self::Computer => COMMUNICATIONS_ROOM,
+            Self::Radar => FLIGHT_DECK_ROOM,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,6 +273,7 @@ struct Passage {
 
 pub struct Interior {
     cells: HashMap<IVec2, Cell>,
+    bounds: (IVec2, IVec2),
     boarding: Option<IVec2>,
     ramp: airlock::Ramp,
     passages: Vec<Passage>,
@@ -284,6 +296,8 @@ impl Interior {
         let mut views = HashMap::new();
         let mut boarding = None;
         let mut ramp = airlock::Ramp::default();
+        let mut minimum = IVec2::MAX;
+        let mut maximum = IVec2::MIN;
         for (name, transform) in markers {
             let center = transform.translation;
             if let Some(position) = name.strip_prefix("Position_") {
@@ -301,6 +315,8 @@ impl Interior {
                 if cells.insert(coordinate, cell).is_some() {
                     return None;
                 }
+                minimum = minimum.min(coordinate);
+                maximum = maximum.max(coordinate);
             } else if name == "BoardingPoint" {
                 boarding = Some(cell_at(center)?);
             } else if name == "RampHinge" {
@@ -329,6 +345,7 @@ impl Interior {
         let facing = heading(start.view.unwrap_or(camera));
         Some(Self {
             cells,
+            bounds: (minimum, maximum),
             boarding,
             ramp,
             passages,
@@ -342,6 +359,19 @@ impl Interior {
 
     pub fn has_cell(&self, cell: IVec2) -> bool {
         self.cells.contains_key(&cell)
+    }
+
+    pub fn map_bounds(&self) -> (IVec2, IVec2) {
+        self.bounds
+    }
+
+    pub fn nearest_map_cell(&self, world_position: Vec3) -> IVec2 {
+        let local = self
+            .root
+            .compute_affine()
+            .inverse()
+            .transform_point3(world_position);
+        (Vec2::new(local.x, local.z) / CELL_SIZE).round().as_ivec2()
     }
 
     fn apply(&self, mut player: Player, action: Action) -> Option<Player> {

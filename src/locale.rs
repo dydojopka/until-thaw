@@ -20,6 +20,7 @@ pub struct Strings {
     pub inventory: InventoryStrings,
     pub rack: RackStrings,
     pub computer: ComputerStrings,
+    pub radar: RadarStrings,
     pub storage: StorageStrings,
     pub ship_rooms: HashMap<String, RoomStrings>,
     pub terminal_benchmark: TerminalBenchmarkStrings,
@@ -136,6 +137,41 @@ pub struct ComputerProgramStrings {
 }
 
 #[derive(Deserialize)]
+pub struct RadarStrings {
+    pub name: String,
+    pub cell: String,
+    pub mark: String,
+    pub distance: String,
+    pub distance_value: String,
+    pub coordinates: String,
+    pub coordinate_value: String,
+    pub terrain: String,
+    pub ship: String,
+    pub walkable: String,
+    pub blocked: String,
+    pub editing: String,
+    pub invalid_symbol: String,
+    pub points: String,
+    pub base: String,
+    pub waypoint: String,
+    pub no_waypoint: String,
+    pub survey: SurveyStrings,
+}
+
+#[derive(Deserialize)]
+pub struct SurveyStrings {
+    pub name: String,
+    pub site: String,
+    pub site_names: HashMap<String, String>,
+    pub readings: String,
+    pub comparison: String,
+    pub progress: String,
+    pub mismatch: String,
+    pub found: String,
+    pub complete: String,
+}
+
+#[derive(Deserialize)]
 pub struct StorageStrings {
     pub title: String,
     pub open: String,
@@ -224,6 +260,7 @@ impl Strings {
                 "inventory",
                 "rack",
                 "computer",
+                "radar",
                 "storage",
                 "ship_rooms",
                 "terminal_benchmark",
